@@ -37,4 +37,4 @@ description: >-
    - **Scope, Licensing & Secrets:** Zero plugin-specific (e.g., J-SYN) hardcoding in `crates/*`; no vendored proprietary Steinberg SDK headers; GPLv3 vs MIT/Apache-2.0 boundaries intact; no personal paths, secrets, or stray binary artifacts; unit + Docker smoke test coverage present.
 4. **Report & Post Findings:**
    - Separate **Blocking** findings (`file:line`, concrete failure mode, minimal fix) from **Non-Blocking / Maintainability** notes.
-   - Post a concise markdown comment via `gh pr comment <N> --body ...` if reviewing an open PR with notable findings (unless `local` / `--no-post`), or skip posting noise when clean.
+   - When reviewing an open PR (unless `local` / `--no-post`), post a concise markdown comment via `gh pr comment <N> --body ...` every time something notable is found — even when there are no blocking issues (only skip posting when there are zero findings or notes).
