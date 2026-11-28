@@ -3,6 +3,8 @@
 //! state, X11 embedded GUI, XTest mouse input, timers, resize, screenshots).
 
 use std::ffi::{CStr, c_char, c_void};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -19,6 +21,10 @@ use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{CLAP_PROCESS_CONTINUE, clap_process, clap_process_status};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
+use pluginchamber_inspector_protocol::{
+    HostMessage, INSPECTOR_SOCK_ENV, PROTOCOL_VERSION, PluginMessage, Rect, UiNode, UiTreeSnapshot,
+    decode_ndjson, encode_ndjson,
+};
 use x11rb::COPY_DEPTH_FROM_PARENT;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -51,13 +57,75 @@ static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
     features: FEATURES.0.as_ptr(),
 };
 
+struct InspectorClient {
+    stream: UnixStream,
+    buf: Vec<u8>,
+}
+
+impl InspectorClient {
+    fn connect_if_configured(parent_window_id: u32) -> Option<Self> {
+        let sock_path = std::env::var(INSPECTOR_SOCK_ENV).ok()?;
+        let mut stream = UnixStream::connect(sock_path).ok()?;
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(1)));
+        let hello = encode_ndjson(&PluginMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            parent_window_id,
+            plugin_id: "org.pluginchamber.test-synth".into(),
+        })
+        .ok()?;
+        stream.write_all(hello.as_bytes()).ok()?;
+        stream.flush().ok()?;
+        stream.set_nonblocking(true).ok()?;
+        Some(Self {
+            stream,
+            buf: Vec::with_capacity(1024),
+        })
+    }
+
+    fn poll_requests(&mut self) -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut tmp = [0u8; 1024];
+        loop {
+            match self.stream.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => self.buf.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => break,
+            }
+        }
+        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = self.buf.drain(..=pos).collect();
+            if let Ok(line) = String::from_utf8(line_bytes)
+                && let Ok(HostMessage::DumpTree { request_id }) = decode_ndjson(&line)
+            {
+                out.push(request_id);
+            }
+        }
+        out
+    }
+
+    fn send_snapshot(&mut self, request_id: u64, snapshot: UiTreeSnapshot) {
+        if let Ok(line) = encode_ndjson(&PluginMessage::TreeSnapshot {
+            request_id,
+            snapshot,
+        }) {
+            let _ = self.stream.set_nonblocking(false);
+            let _ = self.stream.write_all(line.as_bytes());
+            let _ = self.stream.flush();
+            let _ = self.stream.set_nonblocking(true);
+        }
+    }
+}
+
 struct GuiState {
     conn: RustConnection,
+    parent_win: Window,
     child_win: Window,
     gc: u32,
     width: u32,
     height: u32,
     timer_id: Option<u32>,
+    inspector: Option<InspectorClient>,
 }
 
 struct TestSynth {
@@ -72,6 +140,7 @@ struct TestSynth {
     dimmed_bits: AtomicU64,
     activity_level: AtomicU32,
     clicked_toggle: AtomicBool,
+    gui_scale: f64,
     gui_width: u32,
     gui_height: u32,
     gui: Option<GuiState>,
@@ -91,6 +160,7 @@ impl TestSynth {
             dimmed_bits: AtomicU64::new(0.0f64.to_bits()),
             activity_level: AtomicU32::new(0),
             clicked_toggle: AtomicBool::new(false),
+            gui_scale: 1.0,
             gui_width: 400,
             gui_height: 300,
             gui: None,
@@ -209,6 +279,88 @@ impl TestSynth {
         );
 
         let _ = gui.conn.flush();
+
+        // Service any pending Tier 1 UI inspector `DumpTree` requests.
+        let scale = self.gui_scale.max(0.5) as f32;
+        if let Some(insp) = gui.inspector.as_mut() {
+            let reqs = insp.poll_requests();
+            if !reqs.is_empty() {
+                let to_logical = |r: Rect| {
+                    Rect::new(r.x / scale, r.y / scale, r.width / scale, r.height / scale)
+                };
+                let header_phys = Rect::new(16.0, 16.0, w.saturating_sub(32) as f32, 48.0);
+                let meter_phys = Rect::new(20.0, 96.0, meter_w as f32, 64.0);
+                let btn_phys = Rect::new(20.0, 200.0, 160.0, 60.0);
+                let opacity = if is_dimmed { 0.45 } else { 1.0 };
+                let nodes = vec![
+                    UiNode {
+                        id: "header_bar".into(),
+                        parent_id: Some("root".into()),
+                        role: "label".into(),
+                        param_id: Some("2".into()),
+                        text: Some(if is_dimmed {
+                            "Test Synth (Dimmed)".into()
+                        } else {
+                            "Test Synth (Active)".into()
+                        }),
+                        bounds_physical: header_phys,
+                        bounds_logical: to_logical(header_phys),
+                        text_bounds_physical: Some(Rect::new(24.0, 24.0, 140.0, 20.0)),
+                        visible: true,
+                        enabled: !is_dimmed,
+                        opacity,
+                        lint_ignore: false,
+                        z_index: 0,
+                    },
+                    UiNode {
+                        id: "gain_meter".into(),
+                        parent_id: Some("root".into()),
+                        role: "slider".into(),
+                        param_id: Some("1".into()),
+                        text: Some(format!("{:.1}%", gain * 100.0)),
+                        bounds_physical: meter_phys,
+                        bounds_logical: to_logical(meter_phys),
+                        text_bounds_physical: None,
+                        visible: true,
+                        enabled: true,
+                        opacity,
+                        lint_ignore: false,
+                        z_index: 0,
+                    },
+                    UiNode {
+                        id: "toggle_btn".into(),
+                        parent_id: Some("root".into()),
+                        role: "button".into(),
+                        param_id: None,
+                        text: Some(if is_toggled {
+                            "Toggled ON".into()
+                        } else {
+                            "Toggle OFF".into()
+                        }),
+                        bounds_physical: btn_phys,
+                        bounds_logical: to_logical(btn_phys),
+                        text_bounds_physical: Some(Rect::new(30.0, 215.0, 100.0, 20.0)),
+                        visible: true,
+                        enabled: true,
+                        opacity: 1.0,
+                        lint_ignore: false,
+                        z_index: 0,
+                    },
+                ];
+                let snapshot = UiTreeSnapshot {
+                    protocol_version: PROTOCOL_VERSION,
+                    plugin_id: "org.pluginchamber.test-synth".into(),
+                    parent_window_id: gui.parent_win,
+                    scale_factor: self.gui_scale,
+                    window_size_physical: [gui.width, gui.height],
+                    window_size_logical: [gui.width as f32 / scale, gui.height as f32 / scale],
+                    nodes,
+                };
+                for req_id in reqs {
+                    insp.send_snapshot(req_id, snapshot.clone());
+                }
+            }
+        }
     }
 }
 
@@ -632,6 +784,7 @@ unsafe extern "C" fn gui_destroy(plugin: *const clap_plugin) {
 unsafe extern "C" fn gui_set_scale(plugin: *const clap_plugin, scale: f64) -> bool {
     let synth = unsafe { synth_from_plugin(plugin) };
     let s = scale.clamp(0.5, 4.0);
+    synth.gui_scale = s;
     synth.gui_width = (400.0 * s).round() as u32;
     synth.gui_height = (300.0 * s).round() as u32;
     true
@@ -754,13 +907,17 @@ unsafe extern "C" fn gui_set_parent(
         }
     }
 
+    let inspector = InspectorClient::connect_if_configured(parent_win);
+
     synth.gui = Some(GuiState {
         conn,
+        parent_win,
         child_win,
         gc,
         width: synth.gui_width,
         height: synth.gui_height,
         timer_id,
+        inspector,
     });
     synth.paint_gui();
     true

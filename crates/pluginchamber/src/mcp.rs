@@ -470,6 +470,60 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             let diff = session.pixel_diff(before_id, after_id, region, threshold)?;
             Ok(text_json(&diff))
         }
+        "ui_dump" => {
+            let filter = opt_str(args, "filter");
+            let offset = opt_u64(args, "offset").unwrap_or(0) as usize;
+            let limit = opt_u64(args, "limit").unwrap_or(200) as usize;
+            let page = session.ui_dump(inst, filter, offset, limit)?;
+            Ok(text_json(&page))
+        }
+        "ui_find" => {
+            let selector = req_str(args, "selector")?;
+            let nodes = session.ui_find(inst, selector)?;
+            Ok(text_json(&json!({
+                "selector": selector,
+                "count": nodes.len(),
+                "nodes": nodes,
+            })))
+        }
+        "ui_click" => {
+            let selector = req_str(args, "selector")?;
+            let button = parse_button(opt_str(args, "button"))?;
+            let res = session.ui_click(inst, selector, button)?;
+            Ok(text_json(&res))
+        }
+        "ui_drag" => {
+            let from_selector = req_str(args, "from_selector")?;
+            let to_selector = req_str(args, "to_selector")?;
+            let steps = opt_u64(args, "steps").unwrap_or(12) as u32;
+            let button = parse_button(opt_str(args, "button"))?;
+            let res = session.ui_drag(inst, from_selector, to_selector, steps, button)?;
+            Ok(text_json(&res))
+        }
+        "ui_lint_layout" => {
+            let ignore_roles = match args.get("ignore_roles") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(arr)) => {
+                    let mut roles = Vec::with_capacity(arr.len());
+                    for (idx, item) in arr.iter().enumerate() {
+                        let s = item.as_str().ok_or_else(|| {
+                            HostError::InvalidArgument(format!(
+                                "ignore_roles[{idx}] must be a string"
+                            ))
+                        })?;
+                        roles.push(s.to_string());
+                    }
+                    Some(roles)
+                }
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "ignore_roles must be an array of strings".into(),
+                    ));
+                }
+            };
+            let report = session.ui_lint_layout(inst, ignore_roles)?;
+            Ok(text_json(&report))
+        }
         other => Err(HostError::InvalidArgument(format!(
             "unknown tool '{other}'"
         ))),
@@ -938,6 +992,73 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["before_id", "after_id"]
             }
+        },
+        {
+            "name": "ui_dump",
+            "description": "Fetch a paginated Tier 1 semantic UI widget tree from an instrumented plugin editor (default limit 200).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instance_id": { "type": "string" },
+                    "filter": { "type": "string" },
+                    "offset": { "type": "integer", "default": 0 },
+                    "limit": { "type": "integer", "default": 200 }
+                }
+            }
+        },
+        {
+            "name": "ui_find",
+            "description": "Find all Tier 1 UI nodes matching a selector (id:, param:, role:, text:, compound &, optional [N]).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instance_id": { "type": "string" },
+                    "selector": { "type": "string" }
+                },
+                "required": ["selector"]
+            }
+        },
+        {
+            "name": "ui_click",
+            "description": "Resolve a unique Tier 1 UI node by selector and click its physical center via XTest.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instance_id": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "button": { "type": "string", "enum": ["left", "middle", "right"] }
+                },
+                "required": ["selector"]
+            }
+        },
+        {
+            "name": "ui_drag",
+            "description": "Resolve two unique Tier 1 UI nodes by selector and drag from source center to target center via XTest.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instance_id": { "type": "string" },
+                    "from_selector": { "type": "string" },
+                    "to_selector": { "type": "string" },
+                    "steps": { "type": "integer", "default": 12 },
+                    "button": { "type": "string", "enum": ["left", "middle", "right"] }
+                },
+                "required": ["from_selector", "to_selector"]
+            }
+        },
+        {
+            "name": "ui_lint_layout",
+            "description": "Run zero-token Tier 1 structural layout lint checks (viewport overflow, host size mismatch, zero-size controls, text clipping, sibling overlaps).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instance_id": { "type": "string" },
+                    "ignore_roles": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                }
+            }
         }
     ])
 }
@@ -969,6 +1090,6 @@ mod tests {
         };
         let list_resp = handle_request(&mut session, list_req).expect("list response");
         let tools = list_resp.result.unwrap()["tools"].as_array().unwrap().len();
-        assert!(tools >= 25, "expected >=25 MCP tools, got {tools}");
+        assert!(tools >= 30, "expected >=30 MCP tools, got {tools}");
     }
 }

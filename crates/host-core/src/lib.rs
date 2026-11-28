@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod backend;
 pub mod error;
+pub mod inspector;
 pub mod scenario;
 pub mod session;
 pub mod types;
@@ -9,8 +10,12 @@ pub mod visual;
 pub use audio::{AudioEngine, AudioStats, InputSignalSpec, WavDumpInfo, analyze_audio};
 pub use backend::{DispatchedLoopEvent, DisplayDriver, PluginBackend, PluginLoader};
 pub use error::HostError;
+pub use inspector::InspectorServer;
+pub use pluginchamber_inspector_protocol as inspector_protocol;
 pub use scenario::{Scenario, ScenarioReport, ScenarioStep, StepOutcome};
-pub use session::{LoadedInstanceInfo, ScreenshotInfo, Session};
+pub use session::{
+    LoadedInstanceInfo, ScreenshotInfo, Session, UiClickResult, UiDragResult, UiDumpPage,
+};
 pub use types::{
     AudioConfig, FdFlags, GuiSize, HostEvent, KeyModifier, LoopCommand, MouseButton, NoteExprKind,
     ParamInfo, ParamListPage, ParamReadout, ParamValue, PluginDescriptor, PluginFormat, Region,

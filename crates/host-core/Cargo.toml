@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 hound.workspace = true
+pluginchamber-inspector-protocol.workspace = true
 png.workspace = true
 rustfft.workspace = true
 serde.workspace = true

@@ -2,11 +2,15 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use pluginchamber_inspector_protocol::{
+    LintConfig, LintReport, Selector, UiNode, UiTreeSnapshot, lint_snapshot,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::audio::{AudioEngine, AudioStats, InputSignalSpec, WavDumpInfo, analyze_audio};
 use crate::backend::{DispatchedLoopEvent, DisplayDriver, PluginBackend, PluginLoader};
 use crate::error::HostError;
+use crate::inspector::InspectorServer;
 use crate::scenario::{Scenario, ScenarioReport, ScenarioStep, StepOutcome};
 use crate::types::{
     GuiSize, KeyModifier, LoopCommand, MouseButton, NoteExprKind, ParamInfo, ParamListPage,
@@ -30,11 +34,45 @@ pub struct ScreenshotInfo {
     pub saved_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiDumpPage {
+    pub plugin_id: String,
+    pub parent_window_id: u32,
+    pub scale_factor: f64,
+    pub window_size_physical: [u32; 2],
+    pub window_size_logical: [f32; 2],
+    pub nodes: Vec<UiNode>,
+    pub total_count: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiClickResult {
+    pub selector: String,
+    pub node_id: String,
+    pub role: String,
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiDragResult {
+    pub from_selector: String,
+    pub to_selector: String,
+    pub from_node_id: String,
+    pub to_node_id: String,
+    pub from_xy: [i32; 2],
+    pub to_xy: [i32; 2],
+}
+
 struct PluginInstanceEntry {
     backend: Box<dyn PluginBackend>,
     audio: AudioEngine,
     gui_open: bool,
     gui_size: Option<GuiSize>,
+    parent_window_id: Option<u32>,
     saved_states: HashMap<String, Vec<u8>>,
 }
 
@@ -62,10 +100,19 @@ pub struct Session {
     screenshots: ScreenshotStore,
     recorded_steps: Vec<ScenarioStep>,
     recording: bool,
+    inspector: Option<InspectorServer>,
 }
 
 impl Session {
     pub fn new(loader: Box<dyn PluginLoader>, display: Option<Box<dyn DisplayDriver>>) -> Self {
+        Self::with_inspector(loader, display, InspectorServer::bind_unique().ok())
+    }
+
+    pub fn with_inspector(
+        loader: Box<dyn PluginLoader>,
+        display: Option<Box<dyn DisplayDriver>>,
+        inspector: Option<InspectorServer>,
+    ) -> Self {
         Self {
             loader,
             display,
@@ -75,7 +122,12 @@ impl Session {
             screenshots: ScreenshotStore::default(),
             recorded_steps: Vec::new(),
             recording: true,
+            inspector,
         }
+    }
+
+    pub fn inspector_socket_path(&self) -> Option<&Path> {
+        self.inspector.as_ref().map(|s| s.socket_path())
     }
 
     pub fn set_recording(&mut self, enabled: bool) {
@@ -153,6 +205,7 @@ impl Session {
                 audio: AudioEngine::new(audio_config),
                 gui_open: false,
                 gui_size: None,
+                parent_window_id: None,
                 saved_states: HashMap::new(),
             },
         );
@@ -177,6 +230,11 @@ impl Session {
             display.release_all_inputs();
         }
         if let Some(mut entry) = self.instances.remove(&id) {
+            if let Some(win_id) = entry.parent_window_id.take()
+                && let Some(inspector) = self.inspector.as_mut()
+            {
+                inspector.disconnect_window(win_id);
+            }
             if entry.gui_open {
                 // Unregister borrowed plugin FDs/timers from calloop BEFORE `gui_close()` so
                 // epoll does not try to delete FDs after the plugin closes them (avoids EBADF).
@@ -697,6 +755,7 @@ impl Session {
             display.create_window(&id, &title, 800, 600)?
         };
 
+        let parent_win_id = parent.window_id;
         let size = {
             let entry = self
                 .instances
@@ -705,6 +764,7 @@ impl Session {
             let size = entry.backend.gui_open(parent, scale)?;
             entry.gui_open = true;
             entry.gui_size = Some(size);
+            entry.parent_window_id = Some(parent_win_id);
             size
         };
 
@@ -713,6 +773,9 @@ impl Session {
         }
         self.sync_backend_loop_commands(&id)?;
         self.pump_frames_internal(4, 16)?;
+        if let Some(inspector) = self.inspector.as_mut() {
+            inspector.poll_accept();
+        }
 
         self.record(ScenarioStep::OpenGui {
             instance_id: Some(id),
@@ -728,21 +791,27 @@ impl Session {
             // Unregister borrowed plugin FDs/timers before `gui_close()` closes them.
             display.clear_instance_loop_sources(&id);
         }
-        let was_open = {
+        let (was_open, closed_win_id) = {
             let entry = self
                 .instances
                 .get_mut(&id)
                 .ok_or_else(|| HostError::InstanceNotFound(id.clone()))?;
+            let win_id = entry.parent_window_id.take();
             if entry.gui_open {
                 entry.backend.gui_close()?;
                 let _ = entry.backend.poll_main_thread();
                 entry.gui_open = false;
                 entry.gui_size = None;
-                true
+                (true, win_id)
             } else {
-                false
+                (false, win_id)
             }
         };
+        if let Some(win_id) = closed_win_id
+            && let Some(inspector) = self.inspector.as_mut()
+        {
+            inspector.disconnect_window(win_id);
+        }
         if let Some(display) = self.display.as_mut() {
             display.clear_instance_loop_sources(&id);
             if was_open {
@@ -1617,7 +1686,355 @@ impl Session {
                 }
                 Ok(format!("window size {}x{} ok", sz.width, sz.height))
             }
+            ScenarioStep::UiClick {
+                instance_id,
+                selector,
+                button,
+            } => {
+                let res = self.ui_click(instance_id.as_deref(), selector, *button)?;
+                Ok(format!(
+                    "ui_click '{}' -> {} ({}) at ({}, {})",
+                    res.selector, res.node_id, res.role, res.x, res.y
+                ))
+            }
+            ScenarioStep::UiDrag {
+                instance_id,
+                from_selector,
+                to_selector,
+                steps,
+                button,
+            } => {
+                let res = self.ui_drag(
+                    instance_id.as_deref(),
+                    from_selector,
+                    to_selector,
+                    *steps,
+                    *button,
+                )?;
+                Ok(format!(
+                    "ui_drag '{}' ({:?}) -> '{}' ({:?})",
+                    res.from_node_id, res.from_xy, res.to_node_id, res.to_xy
+                ))
+            }
+            ScenarioStep::AssertUiNode {
+                instance_id,
+                selector,
+                expect_visible,
+                expect_enabled,
+                min_opacity,
+                max_opacity,
+                expect_text_contains,
+            } => {
+                let snap = self.fetch_ui_snapshot(instance_id.as_deref())?;
+                let parsed = Selector::parse(selector)
+                    .map_err(|e| HostError::InvalidArgument(e.to_string()))?;
+                let node = parsed
+                    .select_unique(&snap.nodes)
+                    .map_err(|e| HostError::AssertionFailed(e.to_string()))?;
+                if let Some(vis) = expect_visible
+                    && node.visible != *vis
+                {
+                    return Err(HostError::AssertionFailed(format!(
+                        "node '{}' visible={} (expected {vis})",
+                        node.id, node.visible
+                    )));
+                }
+                if let Some(en) = expect_enabled
+                    && node.enabled != *en
+                {
+                    return Err(HostError::AssertionFailed(format!(
+                        "node '{}' enabled={} (expected {en})",
+                        node.id, node.enabled
+                    )));
+                }
+                if let Some(min_op) = min_opacity
+                    && node.opacity < *min_op
+                {
+                    return Err(HostError::AssertionFailed(format!(
+                        "node '{}' opacity={:.3} < min_opacity {:.3}",
+                        node.id, node.opacity, min_op
+                    )));
+                }
+                if let Some(max_op) = max_opacity
+                    && node.opacity > *max_op
+                {
+                    return Err(HostError::AssertionFailed(format!(
+                        "node '{}' opacity={:.3} > max_opacity {:.3}",
+                        node.id, node.opacity, max_op
+                    )));
+                }
+                if let Some(needle) = expect_text_contains {
+                    let hay = node.text.as_deref().unwrap_or("");
+                    if !hay
+                        .to_ascii_lowercase()
+                        .contains(&needle.to_ascii_lowercase())
+                    {
+                        return Err(HostError::AssertionFailed(format!(
+                            "node '{}' text {:?} does not contain {:?}",
+                            node.id, hay, needle
+                        )));
+                    }
+                }
+                Ok(format!(
+                    "ui node '{}' ok (visible={}, enabled={}, opacity={:.2})",
+                    node.id, node.visible, node.enabled, node.opacity
+                ))
+            }
+            ScenarioStep::AssertUiLintClean {
+                instance_id,
+                ignore_roles,
+                fail_on_warnings,
+            } => {
+                let report = self.ui_lint_layout(instance_id.as_deref(), ignore_roles.clone())?;
+                let failed = if *fail_on_warnings {
+                    !report.clean
+                } else {
+                    report.error_count > 0
+                };
+                if failed {
+                    let summary: Vec<String> = report
+                        .issues
+                        .iter()
+                        .take(5)
+                        .map(|i| format!("[{:?}] {}", i.kind, i.message))
+                        .collect();
+                    return Err(HostError::AssertionFailed(format!(
+                        "UI layout lint failed ({} errors, {} warnings): {}",
+                        report.error_count,
+                        report.warning_count,
+                        summary.join("; ")
+                    )));
+                }
+                Ok(format!(
+                    "ui_lint_layout clean ({} nodes checked, {} warnings)",
+                    report.checked_nodes, report.warning_count
+                ))
+            }
         }
+    }
+
+    fn fetch_ui_snapshot(
+        &mut self,
+        instance_id: Option<&str>,
+    ) -> Result<UiTreeSnapshot, HostError> {
+        let id = self.resolve_instance_id(instance_id)?;
+        let parent_window_id = {
+            let entry = self
+                .instances
+                .get(&id)
+                .ok_or_else(|| HostError::InstanceNotFound(id.clone()))?;
+            if !entry.gui_open {
+                return Err(HostError::GuiError(format!(
+                    "GUI is not open for instance '{id}'"
+                )));
+            }
+            entry.parent_window_id.ok_or_else(|| {
+                HostError::InspectorError(format!(
+                    "instance '{id}' has no X11 parent window ID for UI inspection"
+                ))
+            })?
+        };
+
+        let mut inspector = self.inspector.take().ok_or_else(|| {
+            HostError::InspectorError("UI inspector server is not initialized".into())
+        })?;
+        let res = inspector.dump_tree(parent_window_id, Duration::from_millis(1500), || {
+            let _ = self.pump_frames_internal(1, 5);
+        });
+        self.inspector = Some(inspector);
+        res
+    }
+
+    /// Fetch a paginated Tier 1 semantic UI tree snapshot from an instrumented plugin editor.
+    pub fn ui_dump(
+        &mut self,
+        instance_id: Option<&str>,
+        filter: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<UiDumpPage, HostError> {
+        let snap = self.fetch_ui_snapshot(instance_id)?;
+        let filtered: Vec<UiNode> = match filter.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(f) => {
+                let needle = f.to_ascii_lowercase();
+                snap.nodes
+                    .into_iter()
+                    .filter(|n| {
+                        n.id.to_ascii_lowercase().contains(&needle)
+                            || n.role.to_ascii_lowercase().contains(&needle)
+                            || n.param_id
+                                .as_deref()
+                                .is_some_and(|p| p.to_ascii_lowercase().contains(&needle))
+                            || n.text
+                                .as_deref()
+                                .is_some_and(|t| t.to_ascii_lowercase().contains(&needle))
+                    })
+                    .collect()
+            }
+            None => snap.nodes,
+        };
+        let total_count = filtered.len();
+        let cap = limit.max(1);
+        let page: Vec<UiNode> = filtered.into_iter().skip(offset).take(cap).collect();
+        let truncated = offset.saturating_add(page.len()) < total_count;
+        Ok(UiDumpPage {
+            plugin_id: snap.plugin_id,
+            parent_window_id: snap.parent_window_id,
+            scale_factor: snap.scale_factor,
+            window_size_physical: snap.window_size_physical,
+            window_size_logical: snap.window_size_logical,
+            nodes: page,
+            total_count,
+            offset,
+            limit: cap,
+            truncated,
+        })
+    }
+
+    /// Find all UI nodes matching a Tier 1 selector (`id:`, `param:`, `role:`, `text:`, `&`, `[N]`).
+    pub fn ui_find(
+        &mut self,
+        instance_id: Option<&str>,
+        selector: &str,
+    ) -> Result<Vec<UiNode>, HostError> {
+        let parsed =
+            Selector::parse(selector).map_err(|e| HostError::InvalidArgument(e.to_string()))?;
+        let snap = self.fetch_ui_snapshot(instance_id)?;
+        Ok(parsed
+            .select_matches(&snap.nodes)
+            .into_iter()
+            .cloned()
+            .collect())
+    }
+
+    /// Resolve a unique Tier 1 node via `selector` and click its physical center via `XTest`.
+    pub fn ui_click(
+        &mut self,
+        instance_id: Option<&str>,
+        selector: &str,
+        button: MouseButton,
+    ) -> Result<UiClickResult, HostError> {
+        let id = self.resolve_instance_id(instance_id)?;
+        let parsed =
+            Selector::parse(selector).map_err(|e| HostError::InvalidArgument(e.to_string()))?;
+        let snap = self.fetch_ui_snapshot(Some(&id))?;
+        let node = parsed
+            .select_unique(&snap.nodes)
+            .map_err(|e| HostError::InspectorError(e.to_string()))?
+            .clone();
+        if !node.visible {
+            return Err(HostError::InspectorError(format!(
+                "cannot click hidden node '{}' (visible=false)",
+                node.id
+            )));
+        }
+        if node.bounds_physical.is_empty() {
+            return Err(HostError::InspectorError(format!(
+                "cannot click node '{}' with empty physical bounds",
+                node.id
+            )));
+        }
+        let (x, y) = node.bounds_physical.center_i32();
+        let prev_rec = self.recording;
+        self.recording = false;
+        let click_res = self.mouse_click(Some(&id), x, y, button);
+        self.recording = prev_rec;
+        click_res?;
+        self.record(ScenarioStep::UiClick {
+            instance_id: Some(id),
+            selector: selector.to_string(),
+            button,
+        });
+        Ok(UiClickResult {
+            selector: selector.to_string(),
+            node_id: node.id,
+            role: node.role,
+            x,
+            y,
+        })
+    }
+
+    /// Resolve two unique Tier 1 nodes and drag from `from_selector`'s physical center to `to_selector`'s physical center.
+    pub fn ui_drag(
+        &mut self,
+        instance_id: Option<&str>,
+        from_selector: &str,
+        to_selector: &str,
+        steps: u32,
+        button: MouseButton,
+    ) -> Result<UiDragResult, HostError> {
+        let id = self.resolve_instance_id(instance_id)?;
+        let from_parsed = Selector::parse(from_selector)
+            .map_err(|e| HostError::InvalidArgument(e.to_string()))?;
+        let to_parsed =
+            Selector::parse(to_selector).map_err(|e| HostError::InvalidArgument(e.to_string()))?;
+        let snap = self.fetch_ui_snapshot(Some(&id))?;
+        let from_node = from_parsed
+            .select_unique(&snap.nodes)
+            .map_err(|e| HostError::InspectorError(e.to_string()))?
+            .clone();
+        let to_node = to_parsed
+            .select_unique(&snap.nodes)
+            .map_err(|e| HostError::InspectorError(e.to_string()))?
+            .clone();
+        if !from_node.visible {
+            return Err(HostError::InspectorError(format!(
+                "cannot drag from hidden node '{}' (visible=false)",
+                from_node.id
+            )));
+        }
+        if !to_node.visible {
+            return Err(HostError::InspectorError(format!(
+                "cannot drag to hidden node '{}' (visible=false)",
+                to_node.id
+            )));
+        }
+        if from_node.bounds_physical.is_empty() || to_node.bounds_physical.is_empty() {
+            return Err(HostError::InspectorError(
+                "cannot drag between nodes with empty physical bounds".into(),
+            ));
+        }
+        let (x1, y1) = from_node.bounds_physical.center_i32();
+        let (x2, y2) = to_node.bounds_physical.center_i32();
+        let prev_rec = self.recording;
+        self.recording = false;
+        let drag_res = self.mouse_drag(Some(&id), x1, y1, x2, y2, steps, button);
+        self.recording = prev_rec;
+        drag_res?;
+        self.record(ScenarioStep::UiDrag {
+            instance_id: Some(id),
+            from_selector: from_selector.to_string(),
+            to_selector: to_selector.to_string(),
+            steps,
+            button,
+        });
+        Ok(UiDragResult {
+            from_selector: from_selector.to_string(),
+            to_selector: to_selector.to_string(),
+            from_node_id: from_node.id,
+            to_node_id: to_node.id,
+            from_xy: [x1, y1],
+            to_xy: [x2, y2],
+        })
+    }
+
+    /// Run automated Tier 1 layout lint checks on an instrumented plugin editor.
+    pub fn ui_lint_layout(
+        &mut self,
+        instance_id: Option<&str>,
+        ignore_roles: Option<Vec<String>>,
+    ) -> Result<LintReport, HostError> {
+        let id = self.resolve_instance_id(instance_id)?;
+        let snap = self.fetch_ui_snapshot(Some(&id))?;
+        let host_win = self
+            .window_size(Some(&id))
+            .ok()
+            .map(|sz| [sz.width, sz.height]);
+        let mut cfg = LintConfig::default();
+        if let Some(extra) = ignore_roles {
+            cfg.ignore_roles.extend(extra);
+        }
+        Ok(lint_snapshot(&snap, host_win, &cfg))
     }
 }
 
@@ -1660,6 +2077,10 @@ fn step_action_name(step: &ScenarioStep) -> String {
         ScenarioStep::AssertPixelDiff { .. } => "assert_pixel_diff",
         ScenarioStep::AssertNotBlank { .. } => "assert_not_blank",
         ScenarioStep::AssertWindowSize { .. } => "assert_window_size",
+        ScenarioStep::UiClick { .. } => "ui_click",
+        ScenarioStep::UiDrag { .. } => "ui_drag",
+        ScenarioStep::AssertUiNode { .. } => "assert_ui_node",
+        ScenarioStep::AssertUiLintClean { .. } => "assert_ui_lint_clean",
     }
     .to_string()
 }

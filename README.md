@@ -6,7 +6,8 @@ A headless-capable virtual GUI & DSP test chamber for **CLAP** and **VST3** audi
 
 ## Workspace Layout
 
-- `crates/host-core`: Format-agnostic `PluginBackend` trait, event loop registrar abstraction, deterministic audio/MIDI/MPE/automation engine, DSP analysis (`rms_db`, `peak_db`, `dc_offset`, NaN/Inf detection, FFT fundamental pitch & spectral centroid), WAV export, multi-instance session coordinator, and scenario runner.
+- `crates/inspector-protocol`: Optional Tier 1 UI inspector wire schema (`MIT OR Apache-2.0`), selector grammar, and layout linter (zero UI framework dependencies).
+- `crates/host-core`: Format-agnostic `PluginBackend` trait, event loop registrar abstraction, deterministic audio/MIDI/MPE/automation engine, DSP analysis (`rms_db`, `peak_db`, `dc_offset`, NaN/Inf detection, FFT fundamental pitch & spectral centroid), WAV export, host-side Tier 1 `InspectorServer`, multi-instance session coordinator, and scenario runner.
 - `crates/x11-driver`: Pure-Rust `x11rb` X11 parent window host, unified `calloop` FD/timer event loop, `XTest` pointer/drag/scroll/keyboard input injection, `GetImage` PNG capture, and region pixel-diff engine.
 - `crates/backend-clap`: CLAP host backend (`clack-host` + `clack-extensions`: audio ports, note ports, params, state, gui, posix-fd, timer, log) with dedicated parked audio worker thread.
 - `crates/backend-vst3`: VST3 COM host backend (clean-room `vst3` crate: `IComponent`, `IAudioProcessor`, `IEditController` single & split component, `IUnitInfo`, `IMidiMapping`, zero-alloc `IParameterChanges`/`IEventList` on a parked audio worker thread, `IPlugView`, and `IPlugFrame`/`Steinberg::Linux::IRunLoop`).

@@ -53,3 +53,10 @@ xvfb-run -a pluginchamber mcp
 ### Visual Verification
 - `screenshot(instance_id?, id?, region?, return_image?, save_path?)` — Capture window/region as PNG, store under `screenshot_id`, optionally save to disk, and return an MCP `image` content block.
 - `pixel_diff(before_id, after_id, region?, threshold?)` — Compute changed pixel count, ratio, mean/max channel delta, and changed bounding box.
+
+### Tier 1 UI Inspector (Opt-in Instrumented Plugins)
+- `ui_dump(instance_id?, filter?, offset?, limit?)` — Paginated live widget tree snapshot (default `limit: 200`), returning `{ plugin_id, parent_window_id, scale_factor, window_size_physical, window_size_logical, nodes, total_count, offset, limit, truncated }`.
+- `ui_find(instance_id?, selector)` — Return all `UiNode`s matching a selector (`id:`, `param:`, `role:`, `text:`, compound `&`, optional `[N]`).
+- `ui_click(instance_id?, selector, button?)` — Resolve a unique node by selector and click its physical center via `XTest`.
+- `ui_drag(instance_id?, from_selector, to_selector, steps?, button?)` — Resolve two unique nodes and drag from source physical center to target physical center via `XTest`.
+- `ui_lint_layout(instance_id?, ignore_roles?)` — Run zero-token layout lints (`host_window_size_mismatch`, `zero_size_interactive`, `out_of_viewport`, `text_clipped`, `sibling_overlap`).

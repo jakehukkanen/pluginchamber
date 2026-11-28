@@ -6,7 +6,10 @@ use std::process::ExitCode;
 use backend_clap::ClapPluginLoader;
 use backend_vst3::Vst3PluginLoader;
 use clap::{Parser, Subcommand};
-use host_core::{DisplayDriver, HostError, PluginBackend, PluginLoader, Scenario, Session};
+use host_core::inspector_protocol::INSPECTOR_SOCK_ENV;
+use host_core::{
+    DisplayDriver, HostError, InspectorServer, PluginBackend, PluginLoader, Scenario, Session,
+};
 use tracing_subscriber::EnvFilter;
 use x11_driver::X11Driver;
 
@@ -112,6 +115,28 @@ fn create_display(display: Option<&str>, headless: bool) -> Option<Box<dyn Displ
     }
 }
 
+/// Bind a session-scoped Tier 1 UI inspector Unix socket and publish its path in
+/// `PLUGINCHAMBER_INSPECTOR_SOCK` during single-threaded startup before any plugin
+/// audio/GUI worker threads are spawned.
+fn create_session_inspector() -> Option<InspectorServer> {
+    match InspectorServer::bind_unique() {
+        Ok(server) => {
+            let sock = server.socket_path().to_path_buf();
+            // SAFETY: Called once on the main thread during startup before any plugin
+            // libraries or worker threads are spawned.
+            unsafe {
+                std::env::set_var(INSPECTOR_SOCK_ENV, &sock);
+            }
+            tracing::info!(socket = %sock.display(), "listening for Tier 1 UI inspector clients");
+            Some(server)
+        }
+        Err(err) => {
+            tracing::warn!("UI inspector socket unavailable ({err}); Tier 1 tools disabled");
+            None
+        }
+    }
+}
+
 fn main() -> ExitCode {
     // Always write logs to stderr so stdout stays 100% clean for MCP stdio JSON-RPC.
     tracing_subscriber::fmt()
@@ -125,8 +150,10 @@ fn main() -> ExitCode {
 
     match cli.command {
         Commands::Mcp => {
+            let inspector = create_session_inspector();
             let display = create_display(cli.display.as_deref(), cli.headless);
-            let session = Session::new(Box::new(CompositePluginLoader), display);
+            let session =
+                Session::with_inspector(Box::new(CompositePluginLoader), display, inspector);
             if let Err(err) = mcp::run_stdio_server(session) {
                 eprintln!("MCP server error: {err}");
                 return ExitCode::FAILURE;
@@ -141,8 +168,10 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let inspector = create_session_inspector();
             let display = create_display(cli.display.as_deref(), cli.headless);
-            let mut session = Session::new(Box::new(CompositePluginLoader), display);
+            let mut session =
+                Session::with_inspector(Box::new(CompositePluginLoader), display, inspector);
             let report = session.run_scenario(&parsed);
 
             if json {

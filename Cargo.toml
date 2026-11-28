@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/inspector-protocol",
     "crates/host-core",
     "crates/x11-driver",
     "crates/backend-clap",
@@ -15,6 +16,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+pluginchamber-inspector-protocol = { path = "crates/inspector-protocol" }
 host-core = { path = "crates/host-core" }
 x11-driver = { path = "crates/x11-driver" }
 backend-clap = { path = "crates/backend-clap" }

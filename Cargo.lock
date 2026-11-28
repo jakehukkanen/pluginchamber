@@ -332,6 +332,7 @@ name = "host-core"
 version = "0.1.0"
 dependencies = [
  "hound",
+ "pluginchamber-inspector-protocol",
  "png",
  "rustfft",
  "serde",
@@ -547,6 +548,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pluginchamber-inspector-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "png"
 version = "0.17.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -756,6 +765,7 @@ name = "test-clap-synth"
 version = "0.1.0"
 dependencies = [
  "clap-sys",
+ "pluginchamber-inspector-protocol",
  "x11rb",
 ]
 
