@@ -1,0 +1,170 @@
+name = "phase1_e2e_test_synth"
+description = "End-to-end verification of CLAP loading, X11 GUI rendering, host automation timer repaint, XTest click, MPE pitch bend DSP, state persistence, resize, and multi-window hosting."
+
+[[steps]]
+action = "load_plugin"
+path = "target/debug/libtest_clap_synth.so"
+instance_id = "synth_1"
+
+[[steps]]
+action = "open_gui"
+instance_id = "synth_1"
+scale = 1.0
+
+[[steps]]
+action = "pump_frames"
+count = 4
+frame_ms = 16
+
+[[steps]]
+action = "screenshot"
+instance_id = "synth_1"
+id = "initial"
+
+[[steps]]
+action = "assert_not_blank"
+screenshot_id = "initial"
+
+# PR #43 pattern: automate a parameter with ZERO mouse movement and verify the GUI repaints via timer
+[[steps]]
+action = "set_param"
+instance_id = "synth_1"
+param_id = "dimmed"
+value = 1.0
+
+[[steps]]
+action = "pump_frames"
+count = 5
+frame_ms = 16
+
+[[steps]]
+action = "screenshot"
+instance_id = "synth_1"
+id = "after_dim"
+
+[[steps]]
+action = "assert_pixel_diff"
+before_id = "initial"
+after_id = "after_dim"
+min_changed_pixels = 5000
+
+# XTest mouse click inside the interactive button at (20..180, 200..260)
+[[steps]]
+action = "mouse_click"
+instance_id = "synth_1"
+x = 100
+y = 230
+button = "left"
+
+[[steps]]
+action = "pump_frames"
+count = 4
+frame_ms = 16
+
+[[steps]]
+action = "screenshot"
+instance_id = "synth_1"
+id = "after_click"
+
+[[steps]]
+action = "assert_pixel_diff"
+before_id = "after_dim"
+after_id = "after_click"
+min_changed_pixels = 1000
+
+# MPE note A4 (440 Hz) + 2 semitones bend -> ~493.88 Hz
+[[steps]]
+action = "send_mpe_note"
+instance_id = "synth_1"
+channel = 2
+note = 69
+velocity = 0.9
+bend_st = 2.0
+bend_range_st = 48.0
+slide = 0.5
+pressure = 0.7
+
+[[steps]]
+action = "advance_audio"
+instance_id = "synth_1"
+ms = 250.0
+tempo_bpm = 120.0
+playing = true
+
+[[steps]]
+action = "assert_audio"
+instance_id = "synth_1"
+expect_finite = true
+expect_silent = false
+min_fundamental_hz = 488.0
+max_fundamental_hz = 500.0
+
+# State save/load roundtrip
+[[steps]]
+action = "save_state"
+instance_id = "synth_1"
+slot = "snap"
+
+[[steps]]
+action = "set_param"
+instance_id = "synth_1"
+param_id = "gain"
+value = 0.9
+
+[[steps]]
+action = "assert_param"
+instance_id = "synth_1"
+param_id = "gain"
+expected = 0.9
+tolerance = 0.001
+
+[[steps]]
+action = "load_state"
+instance_id = "synth_1"
+slot = "snap"
+
+[[steps]]
+action = "assert_param"
+instance_id = "synth_1"
+param_id = "gain"
+expected = 0.5
+tolerance = 0.001
+
+# Resize check
+[[steps]]
+action = "resize_gui"
+instance_id = "synth_1"
+width = 500
+height = 350
+
+[[steps]]
+action = "assert_window_size"
+instance_id = "synth_1"
+width = 500
+height = 350
+
+# Multi-window check with scale = 1.5 (600x450)
+[[steps]]
+action = "load_plugin"
+path = "target/debug/libtest_clap_synth.so"
+instance_id = "synth_2"
+
+[[steps]]
+action = "open_gui"
+instance_id = "synth_2"
+scale = 1.5
+
+[[steps]]
+action = "assert_window_size"
+instance_id = "synth_2"
+width = 600
+height = 450
+
+[[steps]]
+action = "screenshot"
+instance_id = "synth_2"
+id = "win2"
+
+[[steps]]
+action = "assert_not_blank"
+screenshot_id = "win2"

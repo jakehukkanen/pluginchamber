@@ -1,0 +1,12 @@
+[package]
+name = "test-clap-synth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clap-sys.workspace = true
+x11rb.workspace = true

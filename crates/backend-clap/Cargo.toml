@@ -1,0 +1,11 @@
+[package]
+name = "backend-clap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clack-extensions.workspace = true
+clack-host.workspace = true
+host-core.workspace = true
+tracing.workspace = true

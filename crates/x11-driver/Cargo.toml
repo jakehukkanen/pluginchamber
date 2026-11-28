@@ -1,0 +1,11 @@
+[package]
+name = "x11-driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+calloop.workspace = true
+host-core.workspace = true
+tracing.workspace = true
+x11rb.workspace = true
