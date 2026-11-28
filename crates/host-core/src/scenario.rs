@@ -257,6 +257,46 @@ pub enum ScenarioStep {
         width: u32,
         height: u32,
     },
+    UiClick {
+        #[serde(default)]
+        instance_id: Option<String>,
+        selector: String,
+        #[serde(default)]
+        button: MouseButton,
+    },
+    UiDrag {
+        #[serde(default)]
+        instance_id: Option<String>,
+        from_selector: String,
+        to_selector: String,
+        #[serde(default = "default_drag_steps")]
+        steps: u32,
+        #[serde(default)]
+        button: MouseButton,
+    },
+    AssertUiNode {
+        #[serde(default)]
+        instance_id: Option<String>,
+        selector: String,
+        #[serde(default)]
+        expect_visible: Option<bool>,
+        #[serde(default)]
+        expect_enabled: Option<bool>,
+        #[serde(default)]
+        min_opacity: Option<f32>,
+        #[serde(default)]
+        max_opacity: Option<f32>,
+        #[serde(default)]
+        expect_text_contains: Option<String>,
+    },
+    AssertUiLintClean {
+        #[serde(default)]
+        instance_id: Option<String>,
+        #[serde(default)]
+        ignore_roles: Option<Vec<String>>,
+        #[serde(default)]
+        fail_on_warnings: bool,
+    },
 }
 
 fn default_velocity() -> f32 {

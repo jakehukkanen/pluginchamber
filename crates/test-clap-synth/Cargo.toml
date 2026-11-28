@@ -9,4 +9,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 clap-sys.workspace = true
+pluginchamber-inspector-protocol.workspace = true
 x11rb.workspace = true

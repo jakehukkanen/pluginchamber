@@ -1,0 +1,10 @@
+[package]
+name = "pluginchamber-inspector-protocol"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Framework-agnostic Tier 1 UI inspector wire protocol, selector grammar, and layout linter for pluginchamber"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

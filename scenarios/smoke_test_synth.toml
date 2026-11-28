@@ -48,18 +48,38 @@ before_id = "initial"
 after_id = "after_dim"
 min_changed_pixels = 5000
 
-# XTest mouse click inside the interactive button at (20..180, 200..260)
+# Tier 1 UI Inspector: verify semantic dimmed state, zero-token layout lint, and selector click
 [[steps]]
-action = "mouse_click"
+action = "assert_ui_lint_clean"
 instance_id = "synth_1"
-x = 100
-y = 230
+fail_on_warnings = true
+
+[[steps]]
+action = "assert_ui_node"
+instance_id = "synth_1"
+selector = "id:header_bar"
+expect_visible = true
+expect_enabled = false
+max_opacity = 0.5
+expect_text_contains = "Dimmed"
+
+# Tier 1 semantic click on the toggle button (replaces hardcoded pixel coords!)
+[[steps]]
+action = "ui_click"
+instance_id = "synth_1"
+selector = "role:button&text:Toggle OFF"
 button = "left"
 
 [[steps]]
 action = "pump_frames"
 count = 4
 frame_ms = 16
+
+[[steps]]
+action = "assert_ui_node"
+instance_id = "synth_1"
+selector = "id:toggle_btn"
+expect_text_contains = "Toggled ON"
 
 [[steps]]
 action = "screenshot"
@@ -168,3 +188,26 @@ id = "win2"
 [[steps]]
 action = "assert_not_blank"
 screenshot_id = "win2"
+
+# Tier 1 multi-instance isolation: verify synth_2's inspector works independently on the same session socket
+[[steps]]
+action = "assert_ui_lint_clean"
+instance_id = "synth_2"
+fail_on_warnings = true
+
+[[steps]]
+action = "ui_click"
+instance_id = "synth_2"
+selector = "id:toggle_btn"
+button = "left"
+
+[[steps]]
+action = "pump_frames"
+count = 4
+frame_ms = 16
+
+[[steps]]
+action = "assert_ui_node"
+instance_id = "synth_2"
+selector = "id:toggle_btn"
+expect_text_contains = "Toggled ON"

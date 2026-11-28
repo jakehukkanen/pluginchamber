@@ -4,12 +4,15 @@
 
 ## Crate Boundaries
 
+- **`crates/inspector-protocol`** (`MIT OR Apache-2.0`): Tiny, UI-framework-agnostic Tier 1 inspector wire protocol (`UiNode`, `UiTreeSnapshot`, NDJSON `HostMessage`/`PluginMessage`), semantic selector parser/matcher (`id:`, `param:`, `role:`, `text:`, `&`, `[N]`), and automated layout linter (`lint_snapshot`). See [INSPECTOR_PROTOCOL.md](INSPECTOR_PROTOCOL.md).
+
 - **`crates/host-core`**: Format-agnostic core abstractions and engines:
   - `PluginBackend` trait covering lifecycle, parameters (plain & normalized with backend-aware non-linear curve conversion), state, deterministic audio processing, embedded X11 GUI lifecycle, and main-thread loop dispatch (`poll_main_thread`, `on_timer`, `on_fd`).
   - `DisplayDriver` trait abstracting virtual X11 window management, unified FD/timer event pumping, synthetic pointer/keyboard input, and RGBA framebuffer capture.
+  - `InspectorServer` hosting a single per-session Unix domain socket (`PLUGINCHAMBER_INSPECTOR_SOCK`) that multiplexes multi-instance Tier 1 clients by X11 `parent_window_id` with pull-on-demand `DumpTree` requests.
   - `AudioEngine` driving sample-accurate event scheduling (NoteOn/NoteOff, MPE member channels with pitch bend/CC74/pressure, per-note expressions, parameter automation ramps), deterministic FX input signals, DSP statistics (`rms_db`, `peak_db`, `dc_offset`, NaN/Inf detection, FFT fundamental frequency and spectral centroid), and 32-bit float WAV export.
-  - `Session` multi-instance coordinator supporting simultaneous plugin windows (e.g., testing shared scale sync across standalone FX windows) and live action recording for `export_scenario`.
-  - `Scenario` TOML/JSON schema and runner with audio, parameter, window-size, non-blank, and pixel-diff assertions.
+  - `Session` multi-instance coordinator supporting simultaneous plugin windows, Tier 1 `ui_*` inspection/actions, and live action recording for `export_scenario`.
+  - `Scenario` TOML/JSON schema and runner with audio, parameter, window-size, non-blank, pixel-diff, and Tier 1 UI/lint assertions.
 
 - **`crates/x11-driver`**: Pure-Rust X11 display host and unified `calloop` event loop:
   - Uses `x11rb::rust_connection::RustConnection` (no `libX11` C linkage required) with the `XTEST` extension for synthetic mouse motion, clicks, drags, wheel scroll, and keyboard input.

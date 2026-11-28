@@ -26,6 +26,9 @@ pub enum HostError {
     #[error("GUI / X11 error: {0}")]
     GuiError(String),
 
+    #[error("UI inspector error: {0}")]
+    InspectorError(String),
+
     #[error("screenshot not found: {0}")]
     ScreenshotNotFound(String),
 
