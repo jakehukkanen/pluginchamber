@@ -501,14 +501,26 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             Ok(text_json(&res))
         }
         "ui_lint_layout" => {
-            let ignore_roles = args
-                .get("ignore_roles")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect::<Vec<_>>()
-                });
+            let ignore_roles = match args.get("ignore_roles") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(arr)) => {
+                    let mut roles = Vec::with_capacity(arr.len());
+                    for (idx, item) in arr.iter().enumerate() {
+                        let s = item.as_str().ok_or_else(|| {
+                            HostError::InvalidArgument(format!(
+                                "ignore_roles[{idx}] must be a string"
+                            ))
+                        })?;
+                        roles.push(s.to_string());
+                    }
+                    Some(roles)
+                }
+                Some(_) => {
+                    return Err(HostError::InvalidArgument(
+                        "ignore_roles must be an array of strings".into(),
+                    ));
+                }
+            };
             let report = session.ui_lint_layout(inst, ignore_roles)?;
             Ok(text_json(&report))
         }

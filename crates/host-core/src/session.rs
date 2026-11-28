@@ -1922,6 +1922,12 @@ impl Session {
             .select_unique(&snap.nodes)
             .map_err(|e| HostError::InspectorError(e.to_string()))?
             .clone();
+        if !node.visible {
+            return Err(HostError::InspectorError(format!(
+                "cannot click hidden node '{}' (visible=false)",
+                node.id
+            )));
+        }
         if node.bounds_physical.is_empty() {
             return Err(HostError::InspectorError(format!(
                 "cannot click node '{}' with empty physical bounds",
@@ -1971,6 +1977,18 @@ impl Session {
             .select_unique(&snap.nodes)
             .map_err(|e| HostError::InspectorError(e.to_string()))?
             .clone();
+        if !from_node.visible {
+            return Err(HostError::InspectorError(format!(
+                "cannot drag from hidden node '{}' (visible=false)",
+                from_node.id
+            )));
+        }
+        if !to_node.visible {
+            return Err(HostError::InspectorError(format!(
+                "cannot drag to hidden node '{}' (visible=false)",
+                to_node.id
+            )));
+        }
         if from_node.bounds_physical.is_empty() || to_node.bounds_physical.is_empty() {
             return Err(HostError::InspectorError(
                 "cannot drag between nodes with empty physical bounds".into(),

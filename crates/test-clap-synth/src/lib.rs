@@ -66,6 +66,7 @@ impl InspectorClient {
     fn connect_if_configured(parent_window_id: u32) -> Option<Self> {
         let sock_path = std::env::var(INSPECTOR_SOCK_ENV).ok()?;
         let mut stream = UnixStream::connect(sock_path).ok()?;
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(1)));
         let hello = encode_ndjson(&PluginMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             parent_window_id,
