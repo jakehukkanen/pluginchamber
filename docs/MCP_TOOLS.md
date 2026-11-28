@@ -1,10 +1,10 @@
-# `pluginchamber` MCP Tool Reference (Phase 1)
+# `pluginchamber` MCP Tool Reference
 
 Run the MCP server over stdio:
 
 ```bash
 # Inside Docker on macOS / Linux
-docker exec -i pluginchamber-dev pluginchamber mcp
+./scripts/chamber.sh mcp
 
 # Over SSH on NixOS
 ssh nixos-pc "nix develop ~/Projects/pluginchamber -c pluginchamber mcp"
@@ -16,7 +16,7 @@ xvfb-run -a pluginchamber mcp
 ## Tools
 
 ### Lifecycle & State
-- `load_plugin(path, instance_id?, plugin_id?)` — Load a `.clap` binary and activate audio.
+- `load_plugin(path, instance_id?, plugin_id?)` — Load a `.clap` or `.vst3` plugin and activate audio.
 - `unload_plugin(instance_id?)` — Close GUI, deactivate, and unload an instance.
 - `list_instances()` — List all loaded plugin instances.
 - `save_state(instance_id?, slot?)` — Save plugin binary state into a named memory slot.
@@ -33,7 +33,7 @@ xvfb-run -a pluginchamber mcp
 - `set_input_signal(instance_id?, kind, freq_hz?, level_db?, seed?, period_ms?, path?, looping?)` — Configure deterministic audio input (`silence`, `sine`, `noise`, `impulse`, `wav`) for testing FX plugins.
 - `send_note(instance_id?, channel?, note, velocity?, duration_ms?, note_id?)` — Queue note-on (and optional note-off).
 - `send_mpe_note(instance_id?, channel, note, velocity?, bend_st?, bend_range_st?, slide?, pressure?, duration_ms?, note_id?)` — Queue MPE pitch bend, CC74 slide, channel pressure, and note-on on a member channel.
-- `send_note_expression(instance_id?, channel?, note, note_id?, kind, value)` — Queue a CLAP per-note expression event.
+- `send_note_expression(instance_id?, channel?, note, note_id?, kind, value)` — Queue a per-note expression event (CLAP or VST3).
 - `advance_audio(instance_id?, ms, tempo_bpm?, playing?, pump_gui?, fps?, realtime_pacing?)` — Deterministically process `ms` of audio (optionally interleaved with GUI pumps via `pump_gui: true`).
 - `step(instance_id?, ms, fps?, realtime_pacing?, tempo_bpm?, playing?)` — Interleave ~16.6ms audio slices with GUI event/timer pumps and optional real-time pacing for 60 Hz plugin renderers (`baseview`/`vizia`).
 - `audio_stats(instance_id?)` — Return RMS/peak dB, DC offset, NaN/Inf counts, fundamental Hz, and spectral centroid.

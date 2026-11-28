@@ -1,13 +1,50 @@
 mod mcp;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use backend_clap::ClapPluginLoader;
+use backend_vst3::Vst3PluginLoader;
 use clap::{Parser, Subcommand};
-use host_core::{DisplayDriver, PluginLoader, Scenario, Session};
+use host_core::{DisplayDriver, HostError, PluginBackend, PluginLoader, Scenario, Session};
 use tracing_subscriber::EnvFilter;
 use x11_driver::X11Driver;
+
+/// Format-routing plugin loader supporting both `.clap` and `.vst3` plugins transparently.
+struct CompositePluginLoader;
+
+impl PluginLoader for CompositePluginLoader {
+    fn load(
+        &self,
+        path: &Path,
+        plugin_id: Option<&str>,
+    ) -> Result<Box<dyn PluginBackend>, HostError> {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let path_str = path.to_string_lossy().to_ascii_lowercase();
+
+        if ext == "vst3" || path_str.contains(".vst3/") {
+            return Vst3PluginLoader.load(path, plugin_id);
+        }
+        if ext == "clap" || path_str.contains(".clap/") {
+            return ClapPluginLoader.load(path, plugin_id);
+        }
+
+        // For bare `.so`/`.dylib` test libraries, try CLAP first, then VST3.
+        match ClapPluginLoader.load(path, plugin_id) {
+            Ok(b) => Ok(b),
+            Err(clap_err) => Vst3PluginLoader.load(path, plugin_id).map_err(|vst3_err| {
+                HostError::LoadFailed(format!(
+                    "failed to load {} as CLAP ({clap_err}) or VST3 ({vst3_err})",
+                    path.display()
+                ))
+            }),
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -40,11 +77,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect a CLAP plugin's descriptor and parameters.
+    /// Inspect a CLAP or VST3 plugin's descriptor and parameters.
     Inspect {
-        /// Path to `.clap` plugin binary or bundle.
+        /// Path to `.clap` or `.vst3` plugin binary or bundle.
         plugin: PathBuf,
-        /// Optional specific CLAP plugin ID inside the bundle.
+        /// Optional specific CLAP plugin ID or VST3 class ID / name inside the bundle.
         #[arg(long)]
         plugin_id: Option<String>,
         /// Output as JSON.
@@ -89,7 +126,7 @@ fn main() -> ExitCode {
     match cli.command {
         Commands::Mcp => {
             let display = create_display(cli.display.as_deref(), cli.headless);
-            let session = Session::new(Box::new(ClapPluginLoader), display);
+            let session = Session::new(Box::new(CompositePluginLoader), display);
             if let Err(err) = mcp::run_stdio_server(session) {
                 eprintln!("MCP server error: {err}");
                 return ExitCode::FAILURE;
@@ -105,7 +142,7 @@ fn main() -> ExitCode {
                 }
             };
             let display = create_display(cli.display.as_deref(), cli.headless);
-            let mut session = Session::new(Box::new(ClapPluginLoader), display);
+            let mut session = Session::new(Box::new(CompositePluginLoader), display);
             let report = session.run_scenario(&parsed);
 
             if json {
@@ -137,7 +174,7 @@ fn main() -> ExitCode {
             plugin_id,
             json,
         } => {
-            let loader = ClapPluginLoader;
+            let loader = CompositePluginLoader;
             let backend = match loader.load(&plugin, plugin_id.as_deref()) {
                 Ok(b) => b,
                 Err(err) => {

@@ -1,0 +1,10 @@
+[package]
+name = "backend-vst3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+host-core.workspace = true
+libloading.workspace = true
+vst3.workspace = true
