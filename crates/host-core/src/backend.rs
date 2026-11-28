@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::error::HostError;
 use crate::types::{
     AudioConfig, FdFlags, GuiSize, HostEvent, KeyModifier, LoopCommand, MouseButton, ParamInfo,
-    PluginDescriptor, Region, TimerId, TransportState, X11ParentHandle,
+    ParamValue, PluginDescriptor, Region, TimerId, TransportState, X11ParentHandle,
 };
 use crate::visual::ImageBuffer;
 
@@ -19,6 +19,39 @@ pub trait PluginBackend {
     fn set_param_value(&mut self, param_id: &str, value: f64) -> Result<(), HostError>;
     fn format_param_value(&mut self, param_id: &str, value: f64) -> Result<String, HostError>;
     fn parse_param_text(&mut self, param_id: &str, text: &str) -> Result<f64, HostError>;
+
+    /// Convert a [`ParamValue`] to this backend's plain domain.
+    /// Defaults to linear mapping over `[min_value, max_value]`; formats with non-linear
+    /// curves (such as VST3) override this using the plugin's native conversion API.
+    fn param_to_plain(&mut self, param_id: &str, value: ParamValue) -> Result<f64, HostError> {
+        let lower = param_id.to_ascii_lowercase();
+        let params = self.list_params();
+        let info = params
+            .iter()
+            .find(|p| p.id == param_id || p.name == param_id)
+            .or_else(|| params.iter().find(|p| p.name.to_ascii_lowercase() == lower));
+        Ok(match info {
+            Some(p) => p.to_plain(value),
+            None => match value {
+                ParamValue::Plain(v) | ParamValue::Normalized(v) => v,
+            },
+        })
+    }
+
+    /// Convert a plain value to normalized `0.0..=1.0` range.
+    /// Formats with non-linear curves (such as VST3) override this using the plugin's API.
+    fn param_to_normalized(&mut self, param_id: &str, plain: f64) -> Result<f64, HostError> {
+        let lower = param_id.to_ascii_lowercase();
+        let params = self.list_params();
+        let info = params
+            .iter()
+            .find(|p| p.id == param_id || p.name == param_id)
+            .or_else(|| params.iter().find(|p| p.name.to_ascii_lowercase() == lower));
+        Ok(match info {
+            Some(p) => p.to_normalized(plain),
+            None => plain.clamp(0.0, 1.0),
+        })
+    }
 
     fn activate(&mut self, config: AudioConfig) -> Result<(), HostError>;
     fn deactivate(&mut self) -> Result<(), HostError>;

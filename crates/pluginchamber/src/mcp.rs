@@ -557,7 +557,7 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "load_plugin",
-            "description": "Load a compiled .clap plugin into the session.",
+            "description": "Load a compiled .clap or .vst3 plugin into the session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -690,7 +690,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "send_note",
-            "description": "Queue a MIDI/CLAP note-on (and optional note-off after duration_ms).",
+            "description": "Queue a MIDI/CLAP/VST3 note-on (and optional note-off after duration_ms).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -726,7 +726,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "send_note_expression",
-            "description": "Queue a CLAP per-note expression event (volume, pan, tuning, vibrato, expression, brightness, pressure).",
+            "description": "Queue a per-note expression event (volume, pan, tuning, vibrato, expression, brightness, pressure) for CLAP or VST3.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

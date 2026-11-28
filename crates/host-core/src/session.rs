@@ -39,30 +39,14 @@ struct PluginInstanceEntry {
 }
 
 impl PluginInstanceEntry {
-    fn find_param_info(&self, param_id: &str) -> Option<ParamInfo> {
-        let lower = param_id.to_ascii_lowercase();
-        let params = self.backend.list_params();
-        params
-            .iter()
-            .find(|p| p.id == param_id || p.name == param_id)
-            .or_else(|| params.iter().find(|p| p.name.to_ascii_lowercase() == lower))
-            .cloned()
+    fn resolve_param_plain(&mut self, param_id: &str, value: ParamValue) -> Result<f64, HostError> {
+        self.backend.param_to_plain(param_id, value)
     }
 
-    fn resolve_param_plain(&self, param_id: &str, value: ParamValue) -> f64 {
-        match self.find_param_info(param_id) {
-            Some(info) => info.to_plain(value),
-            None => match value {
-                ParamValue::Plain(v) | ParamValue::Normalized(v) => v,
-            },
-        }
-    }
-
-    fn compute_normalized(&self, param_id: &str, plain: f64) -> f64 {
-        match self.find_param_info(param_id) {
-            Some(info) => info.to_normalized(plain),
-            None => plain.clamp(0.0, 1.0),
-        }
+    fn compute_normalized(&mut self, param_id: &str, plain: f64) -> f64 {
+        self.backend
+            .param_to_normalized(param_id, plain)
+            .unwrap_or_else(|_| plain.clamp(0.0, 1.0))
     }
 }
 
@@ -194,9 +178,19 @@ impl Session {
         }
         if let Some(mut entry) = self.instances.remove(&id) {
             if entry.gui_open {
-                let _ = entry.backend.gui_close();
+                // Unregister borrowed plugin FDs/timers from calloop BEFORE `gui_close()` so
+                // epoll does not try to delete FDs after the plugin closes them (avoids EBADF).
                 if let Some(display) = self.display.as_mut() {
                     display.clear_instance_loop_sources(&id);
+                }
+                let _ = entry.backend.gui_close();
+                let _ = entry.backend.poll_main_thread();
+                if let Some(display) = self.display.as_mut() {
+                    display.clear_instance_loop_sources(&id);
+                    // Give async embedded GL/X11 render threads (e.g., 60 Hz baseview) a brief
+                    // grace window to finish any in-flight `swap_buffers` before destroying the
+                    // parent window (prevents `BadDrawable` errors on teardown).
+                    let _ = display.pump(32);
                     let _ = display.destroy_window(&id);
                 }
             }
@@ -286,7 +280,7 @@ impl Session {
                 .instances
                 .get_mut(&id)
                 .ok_or_else(|| HostError::InstanceNotFound(id.clone()))?;
-            let plain_target = entry.resolve_param_plain(param_id, value);
+            let plain_target = entry.resolve_param_plain(param_id, value)?;
             entry.backend.set_param_value(param_id, plain_target)?;
             entry
                 .audio
@@ -335,8 +329,8 @@ impl Session {
                 .instances
                 .get_mut(&id)
                 .ok_or_else(|| HostError::InstanceNotFound(id.clone()))?;
-            let f = entry.resolve_param_plain(param_id, from);
-            let t = entry.resolve_param_plain(param_id, to);
+            let f = entry.resolve_param_plain(param_id, from)?;
+            let t = entry.resolve_param_plain(param_id, to)?;
             entry
                 .audio
                 .queue_param_ramp(param_id.to_string(), f, t, duration_ms);
@@ -731,20 +725,29 @@ impl Session {
         let id = self.resolve_instance_id(instance_id)?;
         if let Some(display) = self.display.as_mut() {
             display.release_all_inputs();
+            // Unregister borrowed plugin FDs/timers before `gui_close()` closes them.
+            display.clear_instance_loop_sources(&id);
         }
-        {
+        let was_open = {
             let entry = self
                 .instances
                 .get_mut(&id)
                 .ok_or_else(|| HostError::InstanceNotFound(id.clone()))?;
             if entry.gui_open {
                 entry.backend.gui_close()?;
+                let _ = entry.backend.poll_main_thread();
                 entry.gui_open = false;
                 entry.gui_size = None;
+                true
+            } else {
+                false
             }
-        }
+        };
         if let Some(display) = self.display.as_mut() {
             display.clear_instance_loop_sources(&id);
+            if was_open {
+                let _ = display.pump(32);
+            }
             let _ = display.destroy_window(&id);
         }
         self.record(ScenarioStep::CloseGui {
@@ -1614,6 +1617,15 @@ impl Session {
                 }
                 Ok(format!("window size {}x{} ok", sz.width, sz.height))
             }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let ids: Vec<String> = self.instances.keys().cloned().collect();
+        for id in ids {
+            let _ = self.unload_plugin(Some(&id));
         }
     }
 }

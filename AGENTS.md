@@ -9,7 +9,7 @@ Build a clean, general-purpose, deterministic virtual GUI & DSP test chamber for
 - `crates/host-core/`: Format-agnostic `PluginBackend` & `DisplayDriver` traits, deterministic `AudioEngine` (MIDI/MPE/NoteExpression/automation ramps, `InputSignalSpec`, PCM/FFT stats, WAV export), `ImageBuffer`/`pixel_diff`, multi-instance `Session`, and TOML/JSON `Scenario` runner.
 - `crates/x11-driver/`: Pure-Rust `x11rb` (`RustConnection` + `XTEST`) virtual X11 window host, unified `calloop` FD/timer loop, synthetic pointer/keyboard input, and `GetImage` RGBA capture.
 - `crates/backend-clap/`: CLAP host (`clack-host` + `clack-extensions`: audio-ports, params, state, gui, timer, posix-fd, log) with dedicated parked audio worker thread.
-- `crates/backend-vst3/`: *(Phase 2)* VST3 COM host (`vst3` crate, `IPlugView`, `Steinberg::Linux::IRunLoop` wired to `x11-driver`'s `calloop` loop).
+- `crates/backend-vst3/`: VST3 COM host (`vst3` crate, `IPlugView`, `Steinberg::Linux::IRunLoop` wired to `x11-driver`'s `calloop` loop).
 - `crates/pluginchamber/`: Binary CLI (`mcp` stdio server, `run <scenario>`, `inspect <plugin>`).
 - `crates/test-clap-synth/`: Self-contained `cdylib` CLAP test synth with X11 GUI used by `scenarios/smoke_test_synth.toml` and CI.
 - `docker/` & `flake.nix` & `scripts/chamber.sh`: Ubuntu 22.04 `Xvfb` + Mesa `llvmpipe` container, NixOS parity shell, and single-entrypoint Docker helper script.
