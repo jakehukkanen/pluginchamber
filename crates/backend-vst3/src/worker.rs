@@ -464,7 +464,9 @@ impl Vst3AudioWorker {
                 dst.resize(frames, 0.0);
             }
             if let Some(src) = input.get(ch_idx) {
-                dst[..frames].copy_from_slice(&src[..frames]);
+                let copy_len = src.len().min(frames);
+                dst[..copy_len].copy_from_slice(&src[..copy_len]);
+                dst[copy_len..frames].fill(0.0);
             } else {
                 dst[..frames].fill(0.0);
             }

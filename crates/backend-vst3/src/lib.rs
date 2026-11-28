@@ -583,6 +583,18 @@ impl Drop for Vst3Backend {
     }
 }
 
+impl Vst3Backend {
+    fn apply_output_param_updates(&self, updates: &[(ParamID, f64)]) {
+        for &(vst_id, norm) in updates {
+            // SAFETY: Syncing processor-emitted output parameter changes onto the main-thread
+            // edit controller per VST3 spec.
+            unsafe {
+                let _ = self.controller.setParamNormalized(vst_id, norm);
+            }
+        }
+    }
+}
+
 impl PluginBackend for Vst3Backend {
     fn descriptor(&self) -> PluginDescriptor {
         self.descriptor.clone()
@@ -645,13 +657,18 @@ impl PluginBackend for Vst3Backend {
                 value_normalized: norm,
             }];
             let mut out_param_updates = Vec::new();
-            let _ = worker.process(
-                &[],
-                &mut [],
-                ev,
-                TransportState::default(),
-                &mut out_param_updates,
-            );
+            if worker
+                .process(
+                    &[],
+                    &mut [],
+                    ev,
+                    TransportState::default(),
+                    &mut out_param_updates,
+                )
+                .is_ok()
+            {
+                self.apply_output_param_updates(&out_param_updates);
+            }
         } else {
             self.pending_param_changes.push((vst_id, norm));
         }
@@ -951,13 +968,7 @@ impl PluginBackend for Vst3Backend {
             .ok_or_else(|| HostError::AudioError("VST3 audio worker is not active".into()))?;
         let mut out_param_updates = Vec::new();
         worker.process(input, output, resolved, transport, &mut out_param_updates)?;
-        for (vst_id, norm) in out_param_updates {
-            // SAFETY: Syncing processor-emitted output parameter changes onto the main-thread
-            // edit controller per VST3 spec.
-            unsafe {
-                let _ = self.controller.setParamNormalized(vst_id, norm);
-            }
-        }
+        self.apply_output_param_updates(&out_param_updates);
         Ok(())
     }
 
@@ -1001,27 +1012,27 @@ impl PluginBackend for Vst3Backend {
     }
 
     fn load_state(&mut self, bytes: &[u8]) -> Result<(), HostError> {
-        let (comp_slice, ctrl_slice) =
-            if bytes.starts_with(STATE_ENVELOPE_MAGIC) && bytes.len() >= 16 {
-                let comp_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-                let comp_end = 12usize.saturating_add(comp_len);
-                if comp_end + 4 > bytes.len() {
-                    return Err(HostError::StateError(
-                        "truncated VST3 state envelope".into(),
-                    ));
-                }
-                let ctrl_len =
-                    u32::from_le_bytes(bytes[comp_end..comp_end + 4].try_into().unwrap()) as usize;
-                let ctrl_end = comp_end + 4 + ctrl_len;
-                if ctrl_end > bytes.len() {
-                    return Err(HostError::StateError(
-                        "truncated VST3 controller state".into(),
-                    ));
-                }
-                (&bytes[12..comp_end], Some(&bytes[comp_end + 4..ctrl_end]))
-            } else {
-                (bytes, None)
-            };
+        let (comp_slice, ctrl_slice) = if bytes.starts_with(STATE_ENVELOPE_MAGIC)
+            && bytes.len() >= 16
+        {
+            let comp_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+            let comp_end = 12usize
+                .checked_add(comp_len)
+                .ok_or_else(|| HostError::StateError("VST3 state envelope overflow".into()))?;
+            let ctrl_start = comp_end
+                .checked_add(4)
+                .filter(|&end| end <= bytes.len())
+                .ok_or_else(|| HostError::StateError("truncated VST3 state envelope".into()))?;
+            let ctrl_len =
+                u32::from_le_bytes(bytes[comp_end..ctrl_start].try_into().unwrap()) as usize;
+            let ctrl_end = ctrl_start
+                .checked_add(ctrl_len)
+                .filter(|&end| end <= bytes.len())
+                .ok_or_else(|| HostError::StateError("truncated VST3 controller state".into()))?;
+            (&bytes[12..comp_end], Some(&bytes[ctrl_start..ctrl_end]))
+        } else {
+            (bytes, None)
+        };
 
         let comp_stream = ComWrapper::new(MemoryBStream::new(comp_slice.to_vec()));
         let comp_ref = comp_stream
