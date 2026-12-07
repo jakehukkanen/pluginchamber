@@ -528,5 +528,29 @@ mod tests {
                 "pump",
             ]
         );
+
+        session
+            .mouse_drag(Some("s1"), 10, 20, 30, 40, 2, MouseButton::Left)
+            .unwrap();
+        let drag_events = std::mem::take(&mut *log.lock().unwrap());
+        assert_eq!(
+            drag_events,
+            vec![
+                "focus",
+                "move:10,20",
+                "pump",
+                "pump",
+                "down:10,20",
+                "pump",
+                "pump",
+                "move:20,30",
+                "pump",
+                "move:30,40",
+                "pump",
+                "up:30,40",
+                "pump",
+                "pump",
+            ]
+        );
     }
 }

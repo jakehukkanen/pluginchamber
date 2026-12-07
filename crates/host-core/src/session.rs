@@ -890,9 +890,12 @@ impl Session {
                 let Some(display) = self.display.as_mut() else {
                     break;
                 };
-                let remaining_ms = frame_deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_millis() as u64;
+                let remaining_ms = if frame_ms == 0 {
+                    0
+                } else {
+                    let rem = frame_deadline.saturating_duration_since(Instant::now());
+                    (rem.as_nanos() as u64).div_ceil(1_000_000)
+                };
                 let events = display.pump(remaining_ms)?;
                 for ev in events {
                     match ev {

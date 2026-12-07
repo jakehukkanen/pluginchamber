@@ -225,18 +225,13 @@ impl X11Driver {
                 .ok()
                 .and_then(|c| c.reply().ok())
                 .and_then(|t| {
-                    t.children
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|&child| {
-                            self.conn
-                                .get_window_attributes(child)
-                                .ok()
-                                .and_then(|c| c.reply().ok())
-                                .is_some_and(|attr| attr.map_state == MapState::VIEWABLE)
-                        })
-                        .or_else(|| t.children.last().copied())
+                    t.children.iter().rev().copied().find(|&child| {
+                        self.conn
+                            .get_window_attributes(child)
+                            .ok()
+                            .and_then(|c| c.reply().ok())
+                            .is_some_and(|attr| attr.map_state == MapState::VIEWABLE)
+                    })
                 });
             match next {
                 Some(child) => focus_target = child,
