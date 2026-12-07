@@ -402,6 +402,24 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
                 &json!({ "clicked": true, "x": x, "y": y, "button": button }),
             ))
         }
+        "mouse_down" => {
+            let x = req_i64(args, "x")? as i32;
+            let y = req_i64(args, "y")? as i32;
+            let button = parse_button(opt_str(args, "button"))?;
+            session.mouse_down(inst, x, y, button)?;
+            Ok(text_json(
+                &json!({ "pressed": true, "x": x, "y": y, "button": button }),
+            ))
+        }
+        "mouse_up" => {
+            let x = req_i64(args, "x")? as i32;
+            let y = req_i64(args, "y")? as i32;
+            let button = parse_button(opt_str(args, "button"))?;
+            session.mouse_up(inst, x, y, button)?;
+            Ok(text_json(
+                &json!({ "released": true, "x": x, "y": y, "button": button }),
+            ))
+        }
         "mouse_drag" => {
             let x1 = req_i64(args, "x1")? as i32;
             let y1 = req_i64(args, "y1")? as i32;
@@ -907,6 +925,34 @@ fn tool_definitions() -> Value {
         {
             "name": "mouse_click",
             "description": "Click at window-local (x, y) via XTest.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instance_id": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "button": { "type": "string", "enum": ["left", "middle", "right"] }
+                },
+                "required": ["x", "y"]
+            }
+        },
+        {
+            "name": "mouse_down",
+            "description": "Focus window, hover at (x, y), and press a mouse button down via XTest (for multi-frame gestures).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instance_id": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "button": { "type": "string", "enum": ["left", "middle", "right"] }
+                },
+                "required": ["x", "y"]
+            }
+        },
+        {
+            "name": "mouse_up",
+            "description": "Move to (x, y) and release a mouse button via XTest (completing a multi-frame mouse_down gesture).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

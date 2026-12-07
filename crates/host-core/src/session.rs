@@ -882,11 +882,21 @@ impl Session {
     fn pump_frames_internal(&mut self, count: u32, frame_ms: u64) -> Result<(), HostError> {
         let ids: Vec<String> = self.instances.keys().cloned().collect();
         for _ in 0..count {
-            for id in &ids {
-                self.sync_backend_loop_commands(id)?;
-            }
-            if let Some(display) = self.display.as_mut() {
-                let events = display.pump(frame_ms)?;
+            let frame_deadline = Instant::now() + Duration::from_millis(frame_ms);
+            loop {
+                for id in &ids {
+                    self.sync_backend_loop_commands(id)?;
+                }
+                let Some(display) = self.display.as_mut() else {
+                    break;
+                };
+                let remaining_ms = if frame_ms == 0 {
+                    0
+                } else {
+                    let rem = frame_deadline.saturating_duration_since(Instant::now());
+                    (rem.as_nanos() as u64).div_ceil(1_000_000)
+                };
+                let events = display.pump(remaining_ms)?;
                 for ev in events {
                     match ev {
                         DispatchedLoopEvent::TimerFired {
@@ -914,6 +924,18 @@ impl Session {
                             }
                         }
                     }
+                }
+                if frame_ms == 0 {
+                    break;
+                }
+                let now = Instant::now();
+                if now >= frame_deadline {
+                    break;
+                }
+                let left = frame_deadline - now;
+                if left < Duration::from_millis(1) {
+                    std::thread::sleep(left);
+                    break;
                 }
             }
         }
@@ -995,7 +1017,15 @@ impl Session {
                 let display = self.display.as_mut().ok_or_else(|| {
                     HostError::GuiError("no X11 display driver configured".into())
                 })?;
+                display.focus_window(&id)?;
                 display.mouse_move(&id, x, y)?;
+            }
+            // Let :hover and focus transitions settle before ButtonPress.
+            self.pump_frames_internal(2, 16)?;
+            {
+                let display = self.display.as_mut().ok_or_else(|| {
+                    HostError::GuiError("no X11 display driver configured".into())
+                })?;
                 display.mouse_button(&id, x, y, button, true)?;
             }
             self.pump_frames_internal(2, 16)?;
@@ -1023,6 +1053,87 @@ impl Session {
         Ok(())
     }
 
+    pub fn mouse_down(
+        &mut self,
+        instance_id: Option<&str>,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+    ) -> Result<(), HostError> {
+        let id = self.resolve_instance_id(instance_id)?;
+        let res = (|| -> Result<(), HostError> {
+            {
+                let display = self.display.as_mut().ok_or_else(|| {
+                    HostError::GuiError("no X11 display driver configured".into())
+                })?;
+                display.focus_window(&id)?;
+                display.mouse_move(&id, x, y)?;
+            }
+            self.pump_frames_internal(2, 16)?;
+            {
+                let display = self.display.as_mut().ok_or_else(|| {
+                    HostError::GuiError("no X11 display driver configured".into())
+                })?;
+                display.mouse_button(&id, x, y, button, true)?;
+            }
+            self.pump_frames_internal(2, 16)?;
+            Ok(())
+        })();
+        if res.is_err()
+            && let Some(display) = self.display.as_mut()
+        {
+            display.release_all_inputs();
+        }
+        res?;
+        self.record(ScenarioStep::MouseDown {
+            instance_id: Some(id),
+            x,
+            y,
+            button,
+        });
+        Ok(())
+    }
+
+    pub fn mouse_up(
+        &mut self,
+        instance_id: Option<&str>,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+    ) -> Result<(), HostError> {
+        let id = self.resolve_instance_id(instance_id)?;
+        let res = (|| -> Result<(), HostError> {
+            {
+                let display = self.display.as_mut().ok_or_else(|| {
+                    HostError::GuiError("no X11 display driver configured".into())
+                })?;
+                display.mouse_move(&id, x, y)?;
+            }
+            self.pump_frames_internal(1, 16)?;
+            {
+                let display = self.display.as_mut().ok_or_else(|| {
+                    HostError::GuiError("no X11 display driver configured".into())
+                })?;
+                display.mouse_button(&id, x, y, button, false)?;
+            }
+            self.pump_frames_internal(2, 16)?;
+            Ok(())
+        })();
+        if res.is_err()
+            && let Some(display) = self.display.as_mut()
+        {
+            display.release_all_inputs();
+        }
+        res?;
+        self.record(ScenarioStep::MouseUp {
+            instance_id: Some(id),
+            x,
+            y,
+            button,
+        });
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn mouse_drag(
         &mut self,
@@ -1041,10 +1152,17 @@ impl Session {
                 let display = self.display.as_mut().ok_or_else(|| {
                     HostError::GuiError("no X11 display driver configured".into())
                 })?;
+                display.focus_window(&id)?;
                 display.mouse_move(&id, x1, y1)?;
+            }
+            self.pump_frames_internal(2, 16)?;
+            {
+                let display = self.display.as_mut().ok_or_else(|| {
+                    HostError::GuiError("no X11 display driver configured".into())
+                })?;
                 display.mouse_button(&id, x1, y1, button, true)?;
             }
-            self.pump_frames_internal(1, 16)?;
+            self.pump_frames_internal(2, 16)?;
 
             for i in 1..=steps {
                 let t = i as f64 / steps as f64;
@@ -1467,6 +1585,24 @@ impl Session {
             } => {
                 self.mouse_click(instance_id.as_deref(), *x, *y, *button)?;
                 Ok(format!("clicked {button:?} at ({x}, {y})"))
+            }
+            ScenarioStep::MouseDown {
+                instance_id,
+                x,
+                y,
+                button,
+            } => {
+                self.mouse_down(instance_id.as_deref(), *x, *y, *button)?;
+                Ok(format!("pressed {button:?} at ({x}, {y})"))
+            }
+            ScenarioStep::MouseUp {
+                instance_id,
+                x,
+                y,
+                button,
+            } => {
+                self.mouse_up(instance_id.as_deref(), *x, *y, *button)?;
+                Ok(format!("released {button:?} at ({x}, {y})"))
             }
             ScenarioStep::MouseDrag {
                 instance_id,
@@ -2068,6 +2204,8 @@ fn step_action_name(step: &ScenarioStep) -> String {
         ScenarioStep::PumpFrames { .. } => "pump_frames",
         ScenarioStep::MouseMove { .. } => "mouse_move",
         ScenarioStep::MouseClick { .. } => "mouse_click",
+        ScenarioStep::MouseDown { .. } => "mouse_down",
+        ScenarioStep::MouseUp { .. } => "mouse_up",
         ScenarioStep::MouseDrag { .. } => "mouse_drag",
         ScenarioStep::MouseScroll { .. } => "mouse_scroll",
         ScenarioStep::KeyPress { .. } => "key_press",

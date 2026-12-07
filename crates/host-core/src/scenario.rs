@@ -170,6 +170,22 @@ pub enum ScenarioStep {
         #[serde(default)]
         button: MouseButton,
     },
+    MouseDown {
+        #[serde(default)]
+        instance_id: Option<String>,
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        button: MouseButton,
+    },
+    MouseUp {
+        #[serde(default)]
+        instance_id: Option<String>,
+        x: i32,
+        y: i32,
+        #[serde(default)]
+        button: MouseButton,
+    },
     MouseDrag {
         #[serde(default)]
         instance_id: Option<String>,

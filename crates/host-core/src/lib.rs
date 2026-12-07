@@ -365,4 +365,192 @@ mod tests {
         let png_bytes = img_b.to_png_bytes().unwrap();
         assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
+
+    struct RecordingDisplayDriver {
+        log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl DisplayDriver for RecordingDisplayDriver {
+        fn create_window(
+            &mut self,
+            _instance_id: &str,
+            _title: &str,
+            _width: u32,
+            _height: u32,
+        ) -> Result<X11ParentHandle, HostError> {
+            Ok(X11ParentHandle {
+                window_id: 1,
+                display_name: Some(":99".into()),
+            })
+        }
+
+        fn resize_window(
+            &mut self,
+            _instance_id: &str,
+            width: u32,
+            height: u32,
+        ) -> Result<GuiSize, HostError> {
+            Ok(GuiSize { width, height })
+        }
+
+        fn window_size(&self, _instance_id: &str) -> Result<GuiSize, HostError> {
+            Ok(GuiSize {
+                width: 640,
+                height: 480,
+            })
+        }
+
+        fn destroy_window(&mut self, _instance_id: &str) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        fn apply_loop_command(
+            &mut self,
+            _instance_id: &str,
+            _cmd: LoopCommand,
+        ) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        fn clear_instance_loop_sources(&mut self, _instance_id: &str) {}
+
+        fn pump(&mut self, duration_ms: u64) -> Result<Vec<DispatchedLoopEvent>, HostError> {
+            self.log.lock().unwrap().push("pump".into());
+            if duration_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(duration_ms));
+            }
+            Ok(Vec::new())
+        }
+
+        fn focus_window(&mut self, _instance_id: &str) -> Result<(), HostError> {
+            self.log.lock().unwrap().push("focus".into());
+            Ok(())
+        }
+
+        fn mouse_move(&mut self, _instance_id: &str, x: i32, y: i32) -> Result<(), HostError> {
+            self.log.lock().unwrap().push(format!("move:{x},{y}"));
+            Ok(())
+        }
+
+        fn mouse_button(
+            &mut self,
+            _instance_id: &str,
+            x: i32,
+            y: i32,
+            _button: MouseButton,
+            pressed: bool,
+        ) -> Result<(), HostError> {
+            let kind = if pressed { "down" } else { "up" };
+            self.log.lock().unwrap().push(format!("{kind}:{x},{y}"));
+            Ok(())
+        }
+
+        fn mouse_scroll(
+            &mut self,
+            _instance_id: &str,
+            _x: i32,
+            _y: i32,
+            _delta_y: i32,
+        ) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        fn key_press(
+            &mut self,
+            _instance_id: &str,
+            _key: &str,
+            _mods: &[KeyModifier],
+        ) -> Result<(), HostError> {
+            Ok(())
+        }
+
+        fn capture_window(
+            &mut self,
+            _instance_id: &str,
+            _region: Option<Region>,
+        ) -> Result<ImageBuffer, HostError> {
+            ImageBuffer::new(1, 1, vec![0, 0, 0, 255])
+        }
+    }
+
+    #[test]
+    fn test_mouse_click_and_down_up_sequencing() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let display = RecordingDisplayDriver {
+            log: std::sync::Arc::clone(&log),
+        };
+        let mut session = Session::new(Box::new(MockLoader), Some(Box::new(display)));
+        session
+            .load_plugin(Path::new("mock.clap"), Some("s1".into()), None)
+            .unwrap();
+
+        session
+            .mouse_click(Some("s1"), 100, 200, MouseButton::Left)
+            .unwrap();
+        let click_events = std::mem::take(&mut *log.lock().unwrap());
+        assert_eq!(
+            click_events,
+            vec![
+                "focus",
+                "move:100,200",
+                "pump",
+                "pump",
+                "down:100,200",
+                "pump",
+                "pump",
+                "up:100,200",
+                "pump",
+                "pump",
+            ]
+        );
+
+        session
+            .mouse_down(Some("s1"), 50, 60, MouseButton::Left)
+            .unwrap();
+        session
+            .mouse_up(Some("s1"), 70, 80, MouseButton::Left)
+            .unwrap();
+        let split_events = std::mem::take(&mut *log.lock().unwrap());
+        assert_eq!(
+            split_events,
+            vec![
+                "focus",
+                "move:50,60",
+                "pump",
+                "pump",
+                "down:50,60",
+                "pump",
+                "pump",
+                "move:70,80",
+                "pump",
+                "up:70,80",
+                "pump",
+                "pump",
+            ]
+        );
+
+        session
+            .mouse_drag(Some("s1"), 10, 20, 30, 40, 2, MouseButton::Left)
+            .unwrap();
+        let drag_events = std::mem::take(&mut *log.lock().unwrap());
+        assert_eq!(
+            drag_events,
+            vec![
+                "focus",
+                "move:10,20",
+                "pump",
+                "pump",
+                "down:10,20",
+                "pump",
+                "pump",
+                "move:20,30",
+                "pump",
+                "move:30,40",
+                "pump",
+                "up:30,40",
+                "pump",
+                "pump",
+            ]
+        );
+    }
 }

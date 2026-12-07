@@ -143,6 +143,12 @@ pub trait DisplayDriver {
     /// Pump the X11 connection and `calloop` FD/timer event loop for `duration_ms`.
     fn pump(&mut self, duration_ms: u64) -> Result<Vec<DispatchedLoopEvent>, HostError>;
 
+    /// Raise and grant X11 input focus to the instance's embedded child window
+    /// (or host parent window if no viewable child exists).
+    fn focus_window(&mut self, _instance_id: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+
     fn mouse_move(&mut self, instance_id: &str, x: i32, y: i32) -> Result<(), HostError>;
 
     fn mouse_button(
