@@ -14,7 +14,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask,
-    ImageFormat, ImageOrder, InputFocus, PropMode, StackMode, Visualtype, Window, WindowClass,
+    ImageFormat, ImageOrder, InputFocus, MapState, PropMode, StackMode, Visualtype, Window,
+    WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -207,6 +208,50 @@ impl X11Driver {
             ));
         }
         Ok(())
+    }
+
+    fn raise_and_focus_window(&self, window: Window) {
+        let _ = self.conn.configure_window(
+            window,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        );
+        // Walk down to the deepest viewable embedded child window (e.g. plugin GLX/XCB child),
+        // falling back to the host parent window if none exists.
+        let mut focus_target = window;
+        for _ in 0..8 {
+            let next = self
+                .conn
+                .query_tree(focus_target)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .and_then(|t| {
+                    t.children
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&child| {
+                            self.conn
+                                .get_window_attributes(child)
+                                .ok()
+                                .and_then(|c| c.reply().ok())
+                                .is_some_and(|attr| attr.map_state == MapState::VIEWABLE)
+                        })
+                        .or_else(|| t.children.last().copied())
+                });
+            match next {
+                Some(child) => focus_target = child,
+                None => break,
+            }
+        }
+        let _ =
+            self.conn
+                .set_input_focus(InputFocus::POINTER_ROOT, focus_target, x11rb::CURRENT_TIME);
+        // Sync roundtrip so the X server commits both raise and focus before XTest events.
+        let _ = self
+            .conn
+            .get_input_focus()
+            .ok()
+            .and_then(|c| c.reply().ok());
     }
 
     fn resolve_keycode_and_shift(&self, keysym: u32) -> Result<(u8, bool), HostError> {
@@ -604,6 +649,12 @@ impl DisplayDriver for X11Driver {
         Ok(state.events)
     }
 
+    fn focus_window(&mut self, instance_id: &str) -> Result<(), HostError> {
+        let window = self.window_entry(instance_id)?.window;
+        self.raise_and_focus_window(window);
+        Ok(())
+    }
+
     fn mouse_move(&mut self, instance_id: &str, x: i32, y: i32) -> Result<(), HostError> {
         self.require_xtest()?;
         let window = self.window_entry(instance_id)?.window;
@@ -634,11 +685,10 @@ impl DisplayDriver for X11Driver {
         let rx = (ox as i32 + x).clamp(0, self.root_width as i32 - 1) as i16;
         let ry = (oy as i32 + y).clamp(0, self.root_height as i32 - 1) as i16;
 
-        // Ensure target window is raised so XTest hits it cleanly.
-        let _ = self.conn.configure_window(
-            window,
-            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
-        );
+        if pressed {
+            // Ensure target window is raised and focused so XTest hits it cleanly.
+            self.raise_and_focus_window(window);
+        }
 
         let btn_code: u8 = match button {
             MouseButton::Left => 1,
@@ -706,26 +756,7 @@ impl DisplayDriver for X11Driver {
     ) -> Result<(), HostError> {
         self.require_xtest()?;
         let window = self.window_entry(instance_id)?.window;
-        let _ = self.conn.configure_window(
-            window,
-            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
-        );
-        // Focus the embedded child window if present, otherwise the parent window.
-        let focus_target = self
-            .conn
-            .query_tree(window)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .and_then(|t| t.children.last().copied())
-            .unwrap_or(window);
-        let _ =
-            self.conn
-                .set_input_focus(InputFocus::POINTER_ROOT, focus_target, x11rb::CURRENT_TIME);
-        let _ = self
-            .conn
-            .get_input_focus()
-            .ok()
-            .and_then(|c| c.reply().ok());
+        self.raise_and_focus_window(window);
 
         let keysym = keysym::parse_key_to_keysym(key)?;
         let (keycode, needs_shift) = self.resolve_keycode_and_shift(keysym)?;

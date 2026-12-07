@@ -126,6 +126,9 @@ struct GuiState {
     height: u32,
     timer_id: Option<u32>,
     inspector: Option<InspectorClient>,
+    focused: bool,
+    hovered_btn: bool,
+    pressed_btn: bool,
 }
 
 struct TestSynth {
@@ -194,14 +197,33 @@ impl TestSynth {
             return;
         };
 
-        // Drain X11 button press events on our child window.
+        // Model vizia_core's on_press lifecycle: require FocusIn, MotionNotify hover on the
+        // button rectangle (20..=180, 200..=260), ButtonPress while focused+hovered, and
+        // ButtonRelease while pressed+hovered.
+        let in_button = |x: i16, y: i16| (20..=180).contains(&x) && (200..=260).contains(&y);
         while let Ok(Some(ev)) = gui.conn.poll_for_event() {
-            if let Event::ButtonPress(bp) = ev {
-                // Button rectangle is at (20, 200, 160, 60)
-                if bp.event_x >= 20 && bp.event_x <= 180 && bp.event_y >= 200 && bp.event_y <= 260 {
-                    let prev = self.clicked_toggle.load(Ordering::Relaxed);
-                    self.clicked_toggle.store(!prev, Ordering::Relaxed);
+            match ev {
+                Event::FocusIn(_) => gui.focused = true,
+                Event::FocusOut(_) => {
+                    gui.focused = false;
+                    gui.pressed_btn = false;
                 }
+                Event::MotionNotify(mn) => {
+                    gui.hovered_btn = in_button(mn.event_x, mn.event_y);
+                }
+                Event::ButtonPress(bp) => {
+                    if gui.focused && gui.hovered_btn && in_button(bp.event_x, bp.event_y) {
+                        gui.pressed_btn = true;
+                    }
+                }
+                Event::ButtonRelease(br) => {
+                    if gui.pressed_btn && gui.hovered_btn && in_button(br.event_x, br.event_y) {
+                        let prev = self.clicked_toggle.load(Ordering::Relaxed);
+                        self.clicked_toggle.store(!prev, Ordering::Relaxed);
+                    }
+                    gui.pressed_btn = false;
+                }
+                _ => {}
             }
         }
         let is_toggled = self.clicked_toggle.load(Ordering::Relaxed);
@@ -866,8 +888,13 @@ unsafe extern "C" fn gui_set_parent(
         return false;
     };
 
-    let aux = CreateWindowAux::new()
-        .event_mask(EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE);
+    let aux = CreateWindowAux::new().event_mask(
+        EventMask::EXPOSURE
+            | EventMask::BUTTON_PRESS
+            | EventMask::BUTTON_RELEASE
+            | EventMask::POINTER_MOTION
+            | EventMask::FOCUS_CHANGE,
+    );
     if conn
         .create_window(
             COPY_DEPTH_FROM_PARENT,
@@ -918,6 +945,9 @@ unsafe extern "C" fn gui_set_parent(
         height: synth.gui_height,
         timer_id,
         inspector,
+        focused: false,
+        hovered_btn: false,
+        pressed_btn: false,
     });
     synth.paint_gui();
     true
