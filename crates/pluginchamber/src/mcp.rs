@@ -117,19 +117,25 @@ pub(crate) fn handle_request(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match call_tool(session, name, &args) {
-                Ok(content) => Ok(json!({
+            let result = call_tool(session, name, &args);
+            let warnings = session.take_teardown_warnings();
+            let mut response = match result {
+                Ok(content) => json!({
                     "content": content,
                     "isError": false
-                })),
-                Err(err) => Ok(json!({
+                }),
+                Err(err) => json!({
                     "content": [{
                         "type": "text",
                         "text": format!("error: {err}")
                     }],
                     "isError": true
-                })),
+                }),
+            };
+            if !warnings.is_empty() {
+                response["structuredContent"] = json!({"child_detach_timeouts": warnings});
             }
+            Ok(response)
         }
         other => Err((-32601, format!("method not found: {other}"))),
     };

@@ -6,8 +6,8 @@ use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, Mode, PostAction, RegistrationToken};
 use host_core::{
-    DispatchedLoopEvent, DisplayDriver, FdFlags, GuiSize, HostError, ImageBuffer, KeyModifier,
-    LoopCommand, MouseButton, Region, TimerId, X11ParentHandle,
+    ChildDetachTimeout, DispatchedLoopEvent, DisplayDriver, FdFlags, GuiSize, HostError,
+    ImageBuffer, KeyModifier, LoopCommand, MouseButton, Region, TimerId, X11ParentHandle,
 };
 use x11rb::COPY_DEPTH_FROM_PARENT;
 use x11rb::connection::Connection;
@@ -177,6 +177,50 @@ impl X11Driver {
             .reply()
             .map_err(|e| HostError::GuiError(format!("translate_coordinates reply failed: {e}")))?;
         Ok((reply.dst_x, reply.dst_y))
+    }
+
+    fn wait_for_children(
+        &self,
+        instance_id: &str,
+        window: Window,
+    ) -> Result<Option<ChildDetachTimeout>, HostError> {
+        const TIMEOUT_MS: u64 = 500;
+        let deadline = Instant::now() + Duration::from_millis(TIMEOUT_MS);
+        // QueryTree observes both destruction and reparenting, even if the notification
+        // has already been drained. Don't consume unrelated calloop events here.
+        loop {
+            let tree = self
+                .conn
+                .query_tree(window)
+                .map_err(|e| {
+                    HostError::GuiError(format!("{instance_id}: query_tree({window}): {e}"))
+                })?
+                .reply()
+                .map_err(|e| {
+                    HostError::GuiError(format!("{instance_id}: query_tree({window}) reply: {e}"))
+                })?;
+            if tree.children.is_empty() {
+                tracing::debug!(instance_id, window, "all editor children detached");
+                return Ok(None);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                let remaining_children = tree.children.len();
+                tracing::warn!(
+                    instance_id,
+                    window,
+                    remaining_children,
+                    timeout_ms = TIMEOUT_MS,
+                    "child detachment timed out, destroying parent"
+                );
+                return Ok(Some(ChildDetachTimeout {
+                    instance_id: instance_id.into(),
+                    timeout_ms: TIMEOUT_MS,
+                    remaining_children,
+                }));
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(2)));
+        }
     }
 
     fn drain_x11_events(&mut self, out: &mut Vec<DispatchedLoopEvent>) {
@@ -488,13 +532,36 @@ impl DisplayDriver for X11Driver {
         })
     }
 
-    fn destroy_window(&mut self, instance_id: &str) -> Result<(), HostError> {
-        if let Some(entry) = self.windows.remove(instance_id) {
-            self.window_to_instance.remove(&entry.window);
-            let _ = self.conn.destroy_window(entry.window);
-            let _ = self.conn.flush();
+    fn destroy_window(
+        &mut self,
+        instance_id: &str,
+    ) -> Result<Option<ChildDetachTimeout>, HostError> {
+        let Some(entry) = self.windows.remove(instance_id) else {
+            return Ok(None);
+        };
+        let window = entry.window;
+        self.window_to_instance.remove(&window);
+        let detached = self.wait_for_children(instance_id, window);
+        // Still attempt cleanup when the tree query failed.
+        let destroyed = self
+            .conn
+            .destroy_window(window)
+            .map_err(|e| {
+                HostError::GuiError(format!("{instance_id}: destroy_window({window}): {e}"))
+            })
+            .and_then(|cookie| {
+                cookie.check().map_err(|e| {
+                    HostError::GuiError(format!(
+                        "{instance_id}: destroy_window({window}) check: {e}"
+                    ))
+                })
+            });
+        if destroyed.is_ok() {
+            tracing::debug!(instance_id, window, "editor parent destroyed");
         }
-        Ok(())
+        let warning = detached?;
+        destroyed?;
+        Ok(warning)
     }
 
     fn apply_loop_command(&mut self, instance_id: &str, cmd: LoopCommand) -> Result<(), HostError> {
@@ -598,6 +665,7 @@ impl DisplayDriver for X11Driver {
                 self.resize_window(instance_id, width, height)?;
             }
             LoopCommand::GuiClosed => {
+                self.release_all_inputs();
                 self.clear_instance_loop_sources(instance_id);
                 self.destroy_window(instance_id)?;
             }

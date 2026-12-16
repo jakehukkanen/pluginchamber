@@ -187,6 +187,10 @@ impl InspectorServer {
         self.clients.remove(&parent_window_id);
     }
 
+    pub(crate) fn retain_windows(&mut self, mut is_open: impl FnMut(u32) -> bool) {
+        self.clients.retain(|id, _| is_open(*id));
+    }
+
     pub fn is_connected(&self, parent_window_id: u32) -> bool {
         self.clients.contains_key(&parent_window_id)
     }
@@ -205,7 +209,7 @@ impl InspectorServer {
         &mut self,
         parent_window_id: u32,
         timeout: Duration,
-        mut pump_fn: impl FnMut(),
+        mut pump_fn: impl FnMut() -> Result<(), HostError>,
     ) -> Result<UiTreeSnapshot, HostError> {
         let deadline = Instant::now() + timeout;
 
@@ -222,7 +226,7 @@ impl InspectorServer {
                     self.socket_path.display()
                 )));
             }
-            pump_fn();
+            pump_fn()?;
             std::thread::sleep(Duration::from_millis(5));
         }
 
@@ -284,7 +288,7 @@ impl InspectorServer {
                             "timed out waiting for UI tree snapshot from window 0x{parent_window_id:x}"
                         )));
                     }
-                    pump_fn();
+                    pump_fn()?;
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(err) => {
@@ -392,10 +396,10 @@ mod tests {
         let h2 = spawn_mock_editor_stream(s2, 0x1002, "plugin.b", "btn_b");
 
         let snap1 = server
-            .dump_tree(0x1001, Duration::from_secs(2), || {})
+            .dump_tree(0x1001, Duration::from_secs(2), || Ok(()))
             .expect("dump window 1");
         let snap2 = server
-            .dump_tree(0x1002, Duration::from_secs(2), || {})
+            .dump_tree(0x1002, Duration::from_secs(2), || Ok(()))
             .expect("dump window 2");
 
         assert_eq!(snap1.plugin_id, "plugin.a");

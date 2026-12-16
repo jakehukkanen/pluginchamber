@@ -8,7 +8,9 @@ pub mod types;
 pub mod visual;
 
 pub use audio::{AudioEngine, AudioStats, InputSignalSpec, WavDumpInfo, analyze_audio};
-pub use backend::{DispatchedLoopEvent, DisplayDriver, PluginBackend, PluginLoader};
+pub use backend::{
+    ChildDetachTimeout, DispatchedLoopEvent, DisplayDriver, PluginBackend, PluginLoader,
+};
 pub use error::HostError;
 pub use inspector::InspectorServer;
 pub use pluginchamber_inspector_protocol as inspector_protocol;
@@ -400,8 +402,11 @@ mod tests {
             })
         }
 
-        fn destroy_window(&mut self, _instance_id: &str) -> Result<(), HostError> {
-            Ok(())
+        fn destroy_window(
+            &mut self,
+            _instance_id: &str,
+        ) -> Result<Option<ChildDetachTimeout>, HostError> {
+            Ok(None)
         }
 
         fn apply_loop_command(

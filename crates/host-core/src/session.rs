@@ -8,7 +8,9 @@ use pluginchamber_inspector_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::audio::{AudioEngine, AudioStats, InputSignalSpec, WavDumpInfo, analyze_audio};
-use crate::backend::{DispatchedLoopEvent, DisplayDriver, PluginBackend, PluginLoader};
+use crate::backend::{
+    ChildDetachTimeout, DispatchedLoopEvent, DisplayDriver, PluginBackend, PluginLoader,
+};
 use crate::error::HostError;
 use crate::inspector::InspectorServer;
 use crate::scenario::{Scenario, ScenarioReport, ScenarioStep, StepOutcome};
@@ -100,6 +102,7 @@ pub struct Session {
     screenshots: ScreenshotStore,
     recorded_steps: Vec<ScenarioStep>,
     recording: bool,
+    teardown_warnings: Vec<ChildDetachTimeout>,
     inspector: Option<InspectorServer>,
 }
 
@@ -122,6 +125,7 @@ impl Session {
             screenshots: ScreenshotStore::default(),
             recorded_steps: Vec::new(),
             recording: true,
+            teardown_warnings: Vec::new(),
             inspector,
         }
     }
@@ -226,39 +230,16 @@ impl Session {
 
     pub fn unload_plugin(&mut self, instance_id: Option<&str>) -> Result<String, HostError> {
         let id = self.resolve_instance_id(instance_id)?;
-        if let Some(display) = self.display.as_mut() {
-            display.release_all_inputs();
-        }
-        if let Some(mut entry) = self.instances.remove(&id) {
-            if let Some(win_id) = entry.parent_window_id.take()
-                && let Some(inspector) = self.inspector.as_mut()
-            {
-                inspector.disconnect_window(win_id);
-            }
-            if entry.gui_open {
-                // Unregister borrowed plugin FDs/timers from calloop BEFORE `gui_close()` so
-                // epoll does not try to delete FDs after the plugin closes them (avoids EBADF).
-                if let Some(display) = self.display.as_mut() {
-                    display.clear_instance_loop_sources(&id);
-                }
-                let _ = entry.backend.gui_close();
-                let _ = entry.backend.poll_main_thread();
-                if let Some(display) = self.display.as_mut() {
-                    display.clear_instance_loop_sources(&id);
-                    // Give async embedded GL/X11 render threads (e.g., 60 Hz baseview) a brief
-                    // grace window to finish any in-flight `swap_buffers` before destroying the
-                    // parent window (prevents `BadDrawable` errors on teardown).
-                    let _ = display.pump(32);
-                    let _ = display.destroy_window(&id);
-                }
-            }
-            if entry.backend.is_active() {
-                let _ = entry.backend.deactivate();
-            }
+        let teardown = self.teardown_gui(&id);
+        if let Some(mut entry) = self.instances.remove(&id)
+            && entry.backend.is_active()
+        {
+            let _ = entry.backend.deactivate();
         }
         if self.default_instance.as_deref() == Some(id.as_str()) {
             self.default_instance = self.instances.keys().next().cloned();
         }
+        teardown?;
         self.record(ScenarioStep::UnloadPlugin {
             instance_id: Some(id.clone()),
         });
@@ -761,10 +742,17 @@ impl Session {
                 .instances
                 .get_mut(&id)
                 .ok_or_else(|| HostError::InstanceNotFound(id.clone()))?;
-            let size = entry.backend.gui_open(parent, scale)?;
-            entry.gui_open = true;
-            entry.gui_size = Some(size);
+            // Even partial attachment can leave a backend editor and parent to release.
             entry.parent_window_id = Some(parent_win_id);
+            entry.gui_open = true;
+            let size = match entry.backend.gui_open(parent, scale) {
+                Ok(size) => size,
+                Err(err) => {
+                    self.teardown_gui(&id)?;
+                    return Err(err);
+                }
+            };
+            entry.gui_size = Some(size);
             size
         };
 
@@ -784,41 +772,57 @@ impl Session {
         Ok(size)
     }
 
-    pub fn close_gui(&mut self, instance_id: Option<&str>) -> Result<(), HostError> {
-        let id = self.resolve_instance_id(instance_id)?;
+    pub fn take_teardown_warnings(&mut self) -> Vec<ChildDetachTimeout> {
+        std::mem::take(&mut self.teardown_warnings)
+    }
+
+    fn teardown_gui(&mut self, id: &str) -> Result<(), HostError> {
+        let entry = self
+            .instances
+            .get_mut(id)
+            .ok_or_else(|| HostError::InstanceNotFound(id.into()))?;
         if let Some(display) = self.display.as_mut() {
             display.release_all_inputs();
-            // Unregister borrowed plugin FDs/timers before `gui_close()` closes them.
-            display.clear_instance_loop_sources(&id);
+            // The backend can close borrowed FDs inside gui_close.
+            display.clear_instance_loop_sources(id);
         }
-        let (was_open, closed_win_id) = {
-            let entry = self
-                .instances
-                .get_mut(&id)
-                .ok_or_else(|| HostError::InstanceNotFound(id.clone()))?;
-            let win_id = entry.parent_window_id.take();
-            if entry.gui_open {
-                entry.backend.gui_close()?;
-                let _ = entry.backend.poll_main_thread();
-                entry.gui_open = false;
-                entry.gui_size = None;
-                (true, win_id)
-            } else {
-                (false, win_id)
+        let parent = entry.parent_window_id.take();
+        entry.gui_size = None;
+        let mut failures = Vec::new();
+        if std::mem::take(&mut entry.gui_open) {
+            tracing::debug!(instance_id = id, ?parent, "requesting editor close");
+            if let Err(err) = entry.backend.gui_close() {
+                failures.push(format!("backend close failed ({err})"));
             }
-        };
-        if let Some(win_id) = closed_win_id
-            && let Some(inspector) = self.inspector.as_mut()
-        {
-            inspector.disconnect_window(win_id);
+            // Discard callbacks queued by the retiring editor before a reopen.
+            let _ = entry.backend.poll_main_thread();
         }
         if let Some(display) = self.display.as_mut() {
-            display.clear_instance_loop_sources(&id);
-            if was_open {
-                let _ = display.pump(32);
+            match display.destroy_window(id) {
+                Ok(Some(warning)) => self.teardown_warnings.push(warning),
+                Ok(None) => (),
+                Err(err) => failures.push(err.to_string()),
             }
-            let _ = display.destroy_window(&id);
         }
+        if let Some(window) = parent
+            && let Some(inspector) = self.inspector.as_mut()
+        {
+            inspector.poll_accept();
+            inspector.disconnect_window(window);
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(HostError::GuiError(format!(
+                "{id}: editor teardown failed: {}",
+                failures.join(", ")
+            )))
+        }
+    }
+
+    pub fn close_gui(&mut self, instance_id: Option<&str>) -> Result<(), HostError> {
+        let id = self.resolve_instance_id(instance_id)?;
+        self.teardown_gui(&id)?;
         self.record(ScenarioStep::CloseGui {
             instance_id: Some(id),
         });
@@ -919,7 +923,9 @@ impl Session {
                             self.sync_backend_loop_commands(&instance_id)?;
                         }
                         DispatchedLoopEvent::WindowResized { instance_id, size } => {
-                            if let Some(entry) = self.instances.get_mut(&instance_id) {
+                            if let Some(entry) = self.instances.get_mut(&instance_id)
+                                && entry.gui_open
+                            {
                                 entry.gui_size = Some(size);
                             }
                         }
@@ -963,16 +969,8 @@ impl Session {
                         display.resize_window(instance_id, *width, *height)?;
                     }
                 }
-                LoopCommand::GuiClosed => {
-                    if let Some(entry) = self.instances.get_mut(instance_id) {
-                        entry.gui_open = false;
-                        entry.gui_size = None;
-                    }
-                    if let Some(display) = self.display.as_mut() {
-                        display.clear_instance_loop_sources(instance_id);
-                        let _ = display.destroy_window(instance_id);
-                    }
-                }
+                // Ignore any remaining registrations from the retiring editor.
+                LoopCommand::GuiClosed => return self.teardown_gui(instance_id),
                 _ => {
                     if let Some(display) = self.display.as_mut() {
                         display.apply_loop_command(instance_id, cmd)?;
@@ -1331,8 +1329,16 @@ impl Session {
 
         for (index, step) in scenario.steps.iter().enumerate() {
             let action_name = step_action_name(step);
-            match self.execute_step(step) {
-                Ok(detail) => {
+            let result = self.execute_step(step);
+            let warnings = self.take_teardown_warnings();
+            match result {
+                Ok(mut detail) => {
+                    for warning in warnings {
+                        detail.push_str(&format!(
+                            "; warning: {} child detachment timed out after {} ms ({} attached)",
+                            warning.instance_id, warning.timeout_ms, warning.remaining_children
+                        ));
+                    }
                     outcomes.push(StepOutcome {
                         index,
                         action: action_name,
@@ -1975,7 +1981,19 @@ impl Session {
             HostError::InspectorError("UI inspector server is not initialized".into())
         })?;
         let res = inspector.dump_tree(parent_window_id, Duration::from_millis(1500), || {
-            let _ = self.pump_frames_internal(1, 5);
+            self.pump_frames_internal(1, 5)?;
+            if self.instances[&id].parent_window_id != Some(parent_window_id) {
+                return Err(HostError::GuiError(format!(
+                    "{id}: editor closed during inspection"
+                )));
+            }
+            Ok(())
+        });
+        // GUI callbacks can close any instance while dump_tree owns the inspector.
+        inspector.retain_windows(|window| {
+            self.instances
+                .values()
+                .any(|entry| entry.parent_window_id == Some(window))
         });
         self.inspector = Some(inspector);
         res
@@ -2178,7 +2196,9 @@ impl Drop for Session {
     fn drop(&mut self) {
         let ids: Vec<String> = self.instances.keys().cloned().collect();
         for id in ids {
-            let _ = self.unload_plugin(Some(&id));
+            if let Err(err) = self.unload_plugin(Some(&id)) {
+                tracing::error!(%err, "session shutdown failed to unload plugin cleanly");
+            }
         }
     }
 }
