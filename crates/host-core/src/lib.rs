@@ -19,9 +19,9 @@ pub use session::{
     LoadedInstanceInfo, ScreenshotInfo, Session, UiClickResult, UiDragResult, UiDumpPage,
 };
 pub use types::{
-    AudioConfig, FdFlags, GuiSize, HostEvent, KeyModifier, LoopCommand, MouseButton, NoteExprKind,
-    ParamInfo, ParamListPage, ParamReadout, ParamValue, PluginDescriptor, PluginFormat, Region,
-    TimerId, TransportState, X11ParentHandle,
+    AudioConfig, CursorInfo, FdFlags, GuiSize, HostEvent, KeyModifier, LoopCommand, MouseButton,
+    NoteExprKind, ParamInfo, ParamListPage, ParamReadout, ParamValue, PluginDescriptor,
+    PluginFormat, Region, TimerId, TransportState, X11ParentHandle,
 };
 pub use visual::{ImageBuffer, PixelDiffResult, ScreenshotStore, pixel_diff};
 
@@ -476,6 +476,26 @@ mod tests {
         ) -> Result<ImageBuffer, HostError> {
             ImageBuffer::new(1, 1, vec![0, 0, 0, 255])
         }
+
+        fn get_cursor(&mut self, instance_id: Option<&str>) -> Result<CursorInfo, HostError> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("cursor:{}", instance_id.unwrap_or("none")));
+            Ok(CursorInfo {
+                name: Some("ew-resize".into()),
+                serial: 42,
+                x: 10,
+                y: 20,
+                root_x: 10,
+                root_y: 20,
+                width: 24,
+                height: 24,
+                xhot: 12,
+                yhot: 12,
+                image_hash: "0123456789abcdef".into(),
+            })
+        }
     }
 
     #[test]
@@ -557,5 +577,12 @@ mod tests {
                 "pump",
             ]
         );
+
+        let cursor = session.get_cursor(None).unwrap();
+        assert_eq!(cursor.name.as_deref(), Some("ew-resize"));
+        assert_eq!(cursor.serial, 42);
+        assert!(session.get_cursor(Some("nonexistent")).is_err());
+        let cursor_events = std::mem::take(&mut *log.lock().unwrap());
+        assert_eq!(cursor_events, vec!["cursor:s1"]);
     }
 }

@@ -6,12 +6,14 @@ use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, Interest, Mode, PostAction, RegistrationToken};
 use host_core::{
-    ChildDetachTimeout, DispatchedLoopEvent, DisplayDriver, FdFlags, GuiSize, HostError,
-    ImageBuffer, KeyModifier, LoopCommand, MouseButton, Region, TimerId, X11ParentHandle,
+    ChildDetachTimeout, CursorInfo, DispatchedLoopEvent, DisplayDriver, FdFlags, GuiSize,
+    HostError, ImageBuffer, KeyModifier, LoopCommand, MouseButton, Region, TimerId,
+    X11ParentHandle,
 };
 use x11rb::COPY_DEPTH_FROM_PARENT;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
+use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     self, AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask,
     ImageFormat, ImageOrder, InputFocus, MapState, PropMode, StackMode, Visualtype, Window,
@@ -76,6 +78,7 @@ pub struct X11Driver {
     event_loop: EventLoop<'static, LoopDispatchState>,
     loop_sources: HashMap<String, InstanceLoopSources>,
     xtest_available: bool,
+    xfixes_available: bool,
 }
 
 impl X11Driver {
@@ -113,6 +116,12 @@ impl X11Driver {
             .and_then(|c| c.reply().ok())
             .is_some();
 
+        let xfixes_available = conn
+            .xfixes_query_version(4, 0)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| r.major_version >= 2);
+
         let event_loop = EventLoop::<LoopDispatchState>::try_new().map_err(|e| {
             HostError::GuiError(format!("failed to create calloop event loop: {e}"))
         })?;
@@ -134,6 +143,7 @@ impl X11Driver {
             event_loop,
             loop_sources: HashMap::new(),
             xtest_available,
+            xfixes_available,
         })
     }
 
@@ -143,6 +153,10 @@ impl X11Driver {
 
     pub fn xtest_available(&self) -> bool {
         self.xtest_available
+    }
+
+    pub fn xfixes_available(&self) -> bool {
+        self.xfixes_available
     }
 
     fn allocate_tile_position(&mut self, width: u32, height: u32) -> (i16, i16) {
@@ -946,6 +960,65 @@ impl DisplayDriver for X11Driver {
         )?;
         ImageBuffer::new(w as u32, h as u32, rgba)
     }
+
+    fn get_cursor(&mut self, instance_id: Option<&str>) -> Result<CursorInfo, HostError> {
+        if !self.xfixes_available {
+            return Err(HostError::Unsupported(
+                "XFixes (>= 2.0) extension is not available on this X11 display".into(),
+            ));
+        }
+
+        let reply = self
+            .conn
+            .xfixes_get_cursor_image_and_name()
+            .map_err(|e| HostError::GuiError(format!("xfixes get_cursor failed: {e}")))?
+            .reply()
+            .map_err(|e| HostError::GuiError(format!("xfixes get_cursor reply failed: {e}")))?;
+
+        let root_x = reply.x as i32;
+        let root_y = reply.y as i32;
+        let (x, y) = if let Some(id) = instance_id {
+            if let Some(entry) = self.windows.get(id) {
+                let (ox, oy) = self.window_root_origin(entry.window)?;
+                (root_x - ox as i32, root_y - oy as i32)
+            } else {
+                (root_x, root_y)
+            }
+        } else {
+            (root_x, root_y)
+        };
+
+        let raw_name = String::from_utf8_lossy(&reply.name);
+        let trimmed = raw_name.trim_matches('\0').trim();
+        let name = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+
+        // 64-bit FNV-1a hash of the ARGB cursor sprite pixels.
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for pixel in &reply.cursor_image {
+            for b in pixel.to_le_bytes() {
+                hash ^= b as u64;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        }
+
+        Ok(CursorInfo {
+            name,
+            serial: reply.cursor_serial,
+            x,
+            y,
+            root_x,
+            root_y,
+            width: reply.width,
+            height: reply.height,
+            xhot: reply.xhot,
+            yhot: reply.yhot,
+            image_hash: format!("{hash:016x}"),
+        })
+    }
 }
 
 impl Drop for X11Driver {
@@ -979,5 +1052,69 @@ mod tests {
         assert_eq!(keysym::parse_key_to_keysym("Escape").unwrap(), 0xff1b);
         assert_eq!(keysym::parse_key_to_keysym("F1").unwrap(), 0xffbe);
         assert!(keysym::parse_key_to_keysym("NotARealKeyName").is_err());
+    }
+
+    #[test]
+    fn test_xfixes_get_cursor_under_xvfb() {
+        if std::env::var("DISPLAY").is_err() {
+            return;
+        }
+        let mut driver = X11Driver::connect(None).expect("connect to X11 display");
+        if !driver.xfixes_available() || !driver.xtest_available() {
+            return;
+        }
+
+        let handle = driver
+            .create_window("cursor_test", "Cursor Test", 320, 240)
+            .expect("create_window");
+        driver.pump(16).expect("pump");
+
+        driver
+            .mouse_move("cursor_test", 42, 24)
+            .expect("mouse_move");
+        let initial = driver
+            .get_cursor(Some("cursor_test"))
+            .expect("get_cursor initial");
+        assert_eq!((initial.x, initial.y), (42, 24));
+        assert_eq!(initial.image_hash.len(), 16);
+
+        // Assign a named glyph cursor to the test window and verify XFixes reports it.
+        let font = driver.conn.generate_id().expect("font id");
+        driver
+            .conn
+            .open_font(font, b"cursor")
+            .expect("open cursor font");
+        let cursor = driver.conn.generate_id().expect("cursor id");
+        // Glyph 108/109 = XC_sb_h_double_arrow
+        driver
+            .conn
+            .create_glyph_cursor(
+                cursor, font, font, 108, 109, 0, 0, 0, 0xffff, 0xffff, 0xffff,
+            )
+            .expect("create_glyph_cursor");
+        driver
+            .conn
+            .xfixes_set_cursor_name(cursor, b"ew-resize")
+            .expect("xfixes_set_cursor_name");
+        driver
+            .conn
+            .change_window_attributes(
+                handle.window_id,
+                &xproto::ChangeWindowAttributesAux::new().cursor(cursor),
+            )
+            .expect("set window cursor");
+        driver.conn.flush().expect("flush");
+        driver.pump(16).expect("pump");
+
+        let updated = driver
+            .get_cursor(Some("cursor_test"))
+            .expect("get_cursor updated");
+        assert_eq!(updated.name.as_deref(), Some("ew-resize"));
+        assert_ne!(updated.serial, initial.serial);
+        assert!(updated.width > 0 && updated.height > 0);
+
+        let _ = driver.conn.free_cursor(cursor);
+        let _ = driver.conn.close_font(font);
+        let _ = driver.destroy_window("cursor_test");
     }
 }

@@ -402,6 +402,10 @@ fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Valu
             session.mouse_move(inst, x, y)?;
             Ok(text_json(&json!({ "x": x, "y": y })))
         }
+        "get_cursor" => {
+            let cursor = session.get_cursor(inst)?;
+            Ok(text_json(&cursor))
+        }
         "mouse_click" => {
             let x = req_i64(args, "x")? as i32;
             let y = req_i64(args, "y")? as i32;
@@ -929,6 +933,16 @@ fn tool_definitions() -> Value {
                     "y": { "type": "integer" }
                 },
                 "required": ["x", "y"]
+            }
+        },
+        {
+            "name": "get_cursor",
+            "description": "Query the active X11 cursor name, serial, hotspot, position, and ARGB pixel hash via XFixes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "instance_id": { "type": "string" }
+                }
             }
         },
         {

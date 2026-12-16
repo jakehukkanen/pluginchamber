@@ -263,6 +263,35 @@ pub struct Region {
     pub height: u32,
 }
 
+/// Active X11 cursor metadata returned by `DisplayDriver::get_cursor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorInfo {
+    /// Cursor name reported by XFixes `GetCursorImageAndName` (e.g., `"left_ptr"`,
+    /// `"hand2"`, `"ew-resize"`, `"grabbing"`), or `None` when the cursor is unnamed.
+    pub name: Option<String>,
+    /// XFixes cursor serial number (changes whenever the active cursor changes).
+    pub serial: u32,
+    /// Pointer X coordinate (window-local when an instance window is resolved, otherwise root).
+    pub x: i32,
+    /// Pointer Y coordinate (window-local when an instance window is resolved, otherwise root).
+    pub y: i32,
+    /// Root-window pointer X coordinate.
+    pub root_x: i32,
+    /// Root-window pointer Y coordinate.
+    pub root_y: i32,
+    /// Cursor sprite width in pixels.
+    pub width: u16,
+    /// Cursor sprite height in pixels.
+    pub height: u16,
+    /// Cursor hotspot X offset in pixels.
+    pub xhot: u16,
+    /// Cursor hotspot Y offset in pixels.
+    pub yhot: u16,
+    /// Deterministic 64-bit FNV-1a hex hash of the ARGB cursor sprite pixels, useful
+    /// for comparing unnamed or glyph-font cursors.
+    pub image_hash: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MouseButton {
