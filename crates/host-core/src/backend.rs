@@ -2,8 +2,8 @@ use std::path::Path;
 
 use crate::error::HostError;
 use crate::types::{
-    AudioConfig, FdFlags, GuiSize, HostEvent, KeyModifier, LoopCommand, MouseButton, ParamInfo,
-    ParamValue, PluginDescriptor, Region, TimerId, TransportState, X11ParentHandle,
+    AudioConfig, CursorInfo, FdFlags, GuiSize, HostEvent, KeyModifier, LoopCommand, MouseButton,
+    ParamInfo, ParamValue, PluginDescriptor, Region, TimerId, TransportState, X11ParentHandle,
 };
 use crate::visual::ImageBuffer;
 
@@ -206,4 +206,13 @@ pub trait DisplayDriver {
         instance_id: &str,
         region: Option<Region>,
     ) -> Result<ImageBuffer, HostError>;
+
+    /// Query the currently active X11 cursor shape, serial, position, and pixel hash.
+    /// When `instance_id` is provided and has an open window, `x`/`y` are returned in
+    /// window-local coordinates; otherwise they match `root_x`/`root_y`.
+    fn get_cursor(&mut self, _instance_id: Option<&str>) -> Result<CursorInfo, HostError> {
+        Err(HostError::Unsupported(
+            "display driver does not support cursor inspection".into(),
+        ))
+    }
 }

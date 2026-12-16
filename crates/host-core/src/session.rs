@@ -15,8 +15,8 @@ use crate::error::HostError;
 use crate::inspector::InspectorServer;
 use crate::scenario::{Scenario, ScenarioReport, ScenarioStep, StepOutcome};
 use crate::types::{
-    GuiSize, KeyModifier, LoopCommand, MouseButton, NoteExprKind, ParamInfo, ParamListPage,
-    ParamReadout, ParamValue, PluginDescriptor, Region,
+    CursorInfo, GuiSize, KeyModifier, LoopCommand, MouseButton, NoteExprKind, ParamInfo,
+    ParamListPage, ParamReadout, ParamValue, PluginDescriptor, Region,
 };
 use crate::visual::{ImageBuffer, PixelDiffResult, ScreenshotStore, pixel_diff};
 
@@ -1002,6 +1002,18 @@ impl Session {
             y,
         });
         Ok(())
+    }
+
+    pub fn get_cursor(&mut self, instance_id: Option<&str>) -> Result<CursorInfo, HostError> {
+        let resolved_id = match instance_id {
+            Some(id) => Some(self.resolve_instance_id(Some(id))?),
+            None => self.resolve_instance_id(None).ok(),
+        };
+        let display = self
+            .display
+            .as_mut()
+            .ok_or_else(|| HostError::GuiError("no X11 display driver configured".into()))?;
+        display.get_cursor(resolved_id.as_deref())
     }
 
     pub fn mouse_click(
