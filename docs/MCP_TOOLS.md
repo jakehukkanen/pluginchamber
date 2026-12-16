@@ -50,6 +50,16 @@ xvfb-run -a pluginchamber mcp
 - `mouse_scroll(instance_id?, x, y, dy)` — Vertical scroll wheel ticks at window-local coordinates.
 - `key_press(instance_id?, key, mods?)` — Synthetic key press with optional modifiers (`shift`, `ctrl`, `alt`, `super`).
 
+#### Editor teardown
+
+`close_gui` and `unload_plugin` wait up to 500 ms for embedded children to detach. Some editors keep a child until the parent is destroyed. In that case the host destroys the parent, logs a warning to stderr and adds `structuredContent.child_detach_timeouts` to the MCP tool result. Each timeout also appears in a separate text block after the original tool output, including on failed calls. The same field can appear on a tool that processes a plugin-initiated close. Each entry identifies the affected instance.
+
+```json
+{"structuredContent":{"child_detach_timeouts":[{"instance_id":"inst_1","timeout_ms":500,"remaining_children":1}]}}
+```
+
+A timeout alone leaves `isError` false. Backend close and X11 query or destruction failures return `isError: true`. Scenario steps retain timeout warnings alongside any error in their detail. Check stderr separately for render-thread panics or X errors on the plugin’s own connection.
+
 ### Visual Verification
 - `screenshot(instance_id?, id?, region?, return_image?, save_path?)` — Capture window/region as PNG, store under `screenshot_id`, optionally save to disk, and return an MCP `image` content block.
 - `pixel_diff(before_id, after_id, region?, threshold?)` — Compute changed pixel count, ratio, mean/max channel delta, and changed bounding box.

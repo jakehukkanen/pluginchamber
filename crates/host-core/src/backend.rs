@@ -114,6 +114,24 @@ pub enum DispatchedLoopEvent {
     },
 }
 
+/// The parent was destroyed with children still attached at the deadline.
+#[derive(Debug, serde::Serialize)]
+pub struct ChildDetachTimeout {
+    pub instance_id: String,
+    pub timeout_ms: u64,
+    pub remaining_children: usize,
+}
+
+impl std::fmt::Display for ChildDetachTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} child detachment timed out after {} ms ({} attached)",
+            self.instance_id, self.timeout_ms, self.remaining_children
+        )
+    }
+}
+
 /// Virtual display & unified `calloop` event-loop driver abstraction.
 /// Implemented by `x11-driver` using `x11rb` + `calloop` + `XTest` on the main thread.
 pub trait DisplayDriver {
@@ -134,7 +152,11 @@ pub trait DisplayDriver {
 
     fn window_size(&self, instance_id: &str) -> Result<GuiSize, HostError>;
 
-    fn destroy_window(&mut self, instance_id: &str) -> Result<(), HostError>;
+    /// Wait briefly for asynchronous child teardown, then destroy the parent.
+    fn destroy_window(
+        &mut self,
+        instance_id: &str,
+    ) -> Result<Option<ChildDetachTimeout>, HostError>;
 
     fn apply_loop_command(&mut self, instance_id: &str, cmd: LoopCommand) -> Result<(), HostError>;
 

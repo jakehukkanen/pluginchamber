@@ -1168,15 +1168,22 @@ impl PluginBackend for Vst3Backend {
     }
 
     fn gui_close(&mut self) -> Result<(), HostError> {
+        let mut result = Ok(());
         if let Some(view) = self.plug_view.take() {
-            // SAFETY: Removing and detaching frame cleanly before releasing `IPlugView`.
-            unsafe {
-                let _ = view.removed();
+            // SAFETY: The view and frame remain live on the main thread through both calls.
+            let removed = unsafe {
+                let removed = view.removed();
                 let _ = view.setFrame(std::ptr::null_mut());
+                removed
+            };
+            if removed != kResultOk {
+                result = Err(HostError::GuiError(format!(
+                    "IPlugView::removed failed ({removed})"
+                )));
             }
         }
         self.plug_frame.clear_all();
-        Ok(())
+        result
     }
 
     fn poll_main_thread(&mut self) -> Vec<LoopCommand> {
