@@ -29,6 +29,7 @@ enum Close {
     Delayed,
     Retain,
     Fail,
+    FailOpenAndRetain,
 }
 
 #[derive(Default)]
@@ -75,6 +76,9 @@ impl PluginBackend for Editor {
             .check()
             .unwrap();
         self.conn.map_window(state.child).unwrap().check().unwrap();
+        if matches!(state.mode, Close::FailOpenAndRetain) {
+            return Err(HostError::GuiError("fixture open failure".into()));
+        }
         Ok(GuiSize {
             width: 64,
             height: 64,
@@ -117,6 +121,9 @@ impl PluginBackend for Editor {
                 }));
             }
             Close::Retain => (),
+            Close::FailOpenAndRetain => {
+                return Err(HostError::GuiError("fixture cleanup failure".into()));
+            }
             Close::Fail => {
                 self.conn.destroy_window(child).unwrap().check().unwrap();
                 return Err(HostError::GuiError("fixture close failure".into()));
@@ -282,6 +289,25 @@ fn editor_teardown() {
             .contains("editor child detachment timed out")
     );
     assert!(start.elapsed() >= Duration::from_millis(500));
+    check(start);
+
+    // A partial open can both fail cleanup and leave a child attached.
+    state.lock().unwrap().mode = Close::FailOpenAndRetain;
+    let start = Instant::now();
+    let report = session.run_scenario(&Scenario {
+        name: "partial open".into(),
+        description: String::new(),
+        steps: vec![ScenarioStep::OpenGui {
+            instance_id: None,
+            scale: 1.0,
+        }],
+    });
+    assert!(!report.passed);
+    let outcome = &report.outcomes[0];
+    assert!(!outcome.passed);
+    assert!(outcome.detail.contains("fixture open failure"));
+    assert!(outcome.detail.contains("editor child detachment timed out"));
+    assert!(session.take_teardown_warnings().is_empty());
     check(start);
 
     let start = open(&mut session, Close::Fail);

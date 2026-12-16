@@ -748,7 +748,9 @@ impl Session {
             let size = match entry.backend.gui_open(parent, scale) {
                 Ok(size) => size,
                 Err(err) => {
-                    self.teardown_gui(&id)?;
+                    if let Err(cleanup) = self.teardown_gui(&id) {
+                        tracing::error!(instance_id = %id, %cleanup, "cleanup after GUI open failure failed");
+                    }
                     return Err(err);
                 }
             };
@@ -1328,34 +1330,21 @@ impl Session {
         let mut all_passed = true;
 
         for (index, step) in scenario.steps.iter().enumerate() {
-            let action_name = step_action_name(step);
             let result = self.execute_step(step);
-            let warnings = self.take_teardown_warnings();
-            match result {
-                Ok(mut detail) => {
-                    for warning in warnings {
-                        detail.push_str(&format!(
-                            "; warning: {} child detachment timed out after {} ms ({} attached)",
-                            warning.instance_id, warning.timeout_ms, warning.remaining_children
-                        ));
-                    }
-                    outcomes.push(StepOutcome {
-                        index,
-                        action: action_name,
-                        passed: true,
-                        detail,
-                    });
-                }
-                Err(err) => {
-                    all_passed = false;
-                    outcomes.push(StepOutcome {
-                        index,
-                        action: action_name,
-                        passed: false,
-                        detail: err.to_string(),
-                    });
-                    break;
-                }
+            let passed = result.is_ok();
+            let mut detail = result.unwrap_or_else(|err| err.to_string());
+            for warning in self.take_teardown_warnings() {
+                detail.push_str(&format!(" Warning: {warning}"));
+            }
+            outcomes.push(StepOutcome {
+                index,
+                action: step_action_name(step),
+                passed,
+                detail,
+            });
+            if !passed {
+                all_passed = false;
+                break;
             }
         }
 

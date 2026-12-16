@@ -122,6 +122,16 @@ pub struct ChildDetachTimeout {
     pub remaining_children: usize,
 }
 
+impl std::fmt::Display for ChildDetachTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} child detachment timed out after {} ms ({} attached)",
+            self.instance_id, self.timeout_ms, self.remaining_children
+        )
+    }
+}
+
 /// Virtual display & unified `calloop` event-loop driver abstraction.
 /// Implemented by `x11-driver` using `x11rb` + `calloop` + `XTest` on the main thread.
 pub trait DisplayDriver {

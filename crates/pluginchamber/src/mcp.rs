@@ -3,7 +3,8 @@ use std::path::Path;
 
 use base64::Engine as _;
 use host_core::{
-    HostError, InputSignalSpec, KeyModifier, MouseButton, NoteExprKind, ParamValue, Region, Session,
+    ChildDetachTimeout, HostError, InputSignalSpec, KeyModifier, MouseButton, NoteExprKind,
+    ParamValue, Region, Session,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -118,24 +119,7 @@ pub(crate) fn handle_request(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let result = call_tool(session, name, &args);
-            let warnings = session.take_teardown_warnings();
-            let mut response = match result {
-                Ok(content) => json!({
-                    "content": content,
-                    "isError": false
-                }),
-                Err(err) => json!({
-                    "content": [{
-                        "type": "text",
-                        "text": format!("error: {err}")
-                    }],
-                    "isError": true
-                }),
-            };
-            if !warnings.is_empty() {
-                response["structuredContent"] = json!({"child_detach_timeouts": warnings});
-            }
-            Ok(response)
+            Ok(tool_result(result, &session.take_teardown_warnings()))
         }
         other => Err((-32601, format!("method not found: {other}"))),
     };
@@ -154,6 +138,25 @@ pub(crate) fn handle_request(
             error: Some(JsonRpcError { code, message }),
         },
     })
+}
+
+fn tool_result(result: Result<Vec<Value>, HostError>, warnings: &[ChildDetachTimeout]) -> Value {
+    let is_error = result.is_err();
+    let mut content = result.unwrap_or_else(|err| {
+        vec![json!({
+            "type": "text",
+            "text": format!("error: {err}")
+        })]
+    });
+    // Keep the original payload first for clients that parse it as JSON.
+    for warning in warnings {
+        content.push(json!({"type": "text", "text": format!("Warning: {warning}")}));
+    }
+    let mut response = json!({"content": content, "isError": is_error});
+    if !warnings.is_empty() {
+        response["structuredContent"] = json!({"child_detach_timeouts": warnings});
+    }
+    response
 }
 
 fn call_tool(session: &mut Session, name: &str, args: &Value) -> Result<Vec<Value>, HostError> {
@@ -1119,6 +1122,40 @@ fn tool_definitions() -> Value {
 mod tests {
     use super::*;
     use backend_clap::ClapPluginLoader;
+
+    #[test]
+    fn teardown_warnings_reach_text_and_structured_clients() {
+        let warnings = [ChildDetachTimeout {
+            instance_id: "editor".into(),
+            timeout_ms: 500,
+            remaining_children: 1,
+        }];
+        let success = text_json(&json!({"closed": true}));
+        let ok = tool_result(Ok(success.clone()), &warnings);
+        assert_eq!(ok["isError"], false);
+        assert_eq!(ok["content"][0], success[0]);
+        let failed = tool_result(Err(HostError::GuiError("close failed".into())), &warnings);
+        assert_eq!(failed["isError"], true);
+        assert!(
+            failed["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("close failed")
+        );
+        for response in [ok, failed] {
+            assert_eq!(
+                response["structuredContent"]["child_detach_timeouts"],
+                json!(warnings)
+            );
+            assert_eq!(response["content"][1]["type"], "text");
+            assert!(
+                response["content"][1]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("editor child detachment timed out after 500 ms")
+            );
+        }
+    }
 
     #[test]
     fn test_mcp_initialize_and_tools_list() {
